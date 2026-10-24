@@ -1,0 +1,14 @@
+{% extends 'base.html' %}
+
+{% block title %}Page Not Found – Good Daze{% endblock %}
+
+{% block content %}
+<div class="error-page" style="display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: var(--space-3xl) var(--space-md); min-height: 50vh;">
+  <div class="error-code" style="font-size: 8rem; font-weight: 900; line-height: 1; color: var(--color-accent); margin-bottom: var(--space-md); letter-spacing: -2px;">404</div>
+  <h1 class="error-title" style="font-size: 1.8rem; font-weight: 800; margin-bottom: var(--space-sm); color: var(--color-text);">Page Not Found</h1>
+  <p class="error-message" style="font-size: 1.1rem; color: var(--color-text-muted); max-width: 480px; margin-bottom: var(--space-xl); line-height: 1.6;">
+    This page doesn't exist or has been moved.
+  </p>
+  <a href="/" class="btn btn--primary" style="padding: 0.85rem 2rem; font-size: 1rem;">Go Back Home</a>
+</div>
+{% endblock %}

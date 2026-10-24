@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+
+{% block title %}Saved Address – Good Daze{% endblock %}
+
+{% block content %}
+<div class="account-layout">
+  <div class="account-header">
+    <h1 class="page-title">My Account</h1>
+    <p class="account-email">{{ request.user.email }}</p>
+  </div>
+
+  <div class="account-grid">
+    <!-- Sidebar -->
+    <nav class="account-sidebar">
+      <a href="{% url 'accounts:dashboard' %}" class="account-nav-link">My Orders</a>
+      <a href="{% url 'accounts:profile_edit' %}" class="account-nav-link account-nav-link--active">Saved Address</a>
+      <form method="post" action="{% url 'accounts:logout' %}" style="margin-top: auto;">
+        {% csrf_token %}
+        <button type="submit" class="account-nav-link account-nav-link--danger" style="background:none;border:none;cursor:pointer;width:100%;text-align:left;">
+          Sign Out
+        </button>
+      </form>
+    </nav>
+
+    <!-- Profile form -->
+    <div class="account-content">
+      <h2 class="section-title" style="font-size:1.1rem;">Saved Address</h2>
+      <p style="color:var(--color-text-muted);margin-bottom:var(--space-lg);font-size:0.9rem;">
+        Your saved address will pre-fill the checkout form to save you time.
+      </p>
+
+      {% if messages %}
+        {% for message in messages %}
+          <div class="alert alert--{{ message.tags }}" style="margin-bottom:var(--space-md);">{{ message }}</div>
+        {% endfor %}
+      {% endif %}
+
+      <form method="post" class="auth-form" id="profileForm">
+        {% csrf_token %}
+
+        <div class="form-group">
+          <label for="{{ form.phone.id_for_label }}">{{ form.phone.label }}</label>
+          {{ form.phone }}
+          {% if form.phone.help_text %}<small class="form-help">{{ form.phone.help_text }}</small>{% endif %}
+          {% if form.phone.errors %}
+            <ul class="form-errors">{% for e in form.phone.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+          {% endif %}
+        </div>
+
+        <div class="form-group">
+          <label for="{{ form.street_address.id_for_label }}">{{ form.street_address.label }}</label>
+          {{ form.street_address }}
+          {% if form.street_address.errors %}
+            <ul class="form-errors">{% for e in form.street_address.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+          {% endif %}
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="{{ form.barangay.id_for_label }}">{{ form.barangay.label }}</label>
+            {{ form.barangay }}
+          </div>
+          <div class="form-group">
+            <label for="{{ form.city.id_for_label }}">{{ form.city.label }}</label>
+            {{ form.city }}
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="{{ form.province.id_for_label }}">{{ form.province.label }}</label>
+            {{ form.province }}
+          </div>
+          <div class="form-group">
+            <label for="{{ form.zip_code.id_for_label }}">{{ form.zip_code.label }}</label>
+            {{ form.zip_code }}
+          </div>
+        </div>
+
+        <button type="submit" class="btn btn--primary" id="saveProfileBtn" style="margin-top:var(--space-sm);">
+          Save Address
+        </button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

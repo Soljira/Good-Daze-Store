@@ -1,0 +1,243 @@
+{% extends 'base.html' %}
+{% load humanize %}
+
+{% block title %}Checkout – Good Daze{% endblock %}
+
+{% block content %}
+<section class="checkout-section">
+  <h1 class="page-title">Checkout</h1>
+
+  <div class="checkout-layout">
+    <!-- Checkout form -->
+    <div class="checkout-form">
+      <form method="post" id="checkoutForm">
+        {% csrf_token %}
+
+        <!-- Customer Information -->
+        <div class="form-section">
+          <h2 class="form-section__title">Customer Information</h2>
+
+          <div class="form-group">
+            <label for="id_customer_name">{{ form.customer_name.label }}</label>
+            {{ form.customer_name }}
+            {% if form.customer_name.errors %}
+              <ul class="form-errors">
+                {% for error in form.customer_name.errors %}<li>{{ error }}</li>{% endfor %}
+              </ul>
+            {% endif %}
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="id_customer_phone">{{ form.customer_phone.label }}</label>
+              {{ form.customer_phone }}
+              {% if form.customer_phone.help_text %}
+                <small class="form-help">{{ form.customer_phone.help_text }}</small>
+              {% endif %}
+              {% if form.customer_phone.errors %}
+                <ul class="form-errors">
+                  {% for error in form.customer_phone.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+            <div class="form-group">
+              <label for="id_customer_email">{{ form.customer_email.label }}</label>
+              {{ form.customer_email }}
+              {% if form.customer_email.help_text %}
+                <small class="form-help">{{ form.customer_email.help_text }}</small>
+              {% endif %}
+              {% if form.customer_email.errors %}
+                <ul class="form-errors">
+                  {% for error in form.customer_email.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <!-- Delivery Address (hidden for meetup) -->
+        <div class="form-section" id="addressSection">
+          <h2 class="form-section__title">Delivery Address</h2>
+
+          <div class="form-group">
+            <label for="id_street_address">{{ form.street_address.label }}</label>
+            {{ form.street_address }}
+            {% if form.street_address.errors %}
+              <ul class="form-errors">
+                {% for error in form.street_address.errors %}<li>{{ error }}</li>{% endfor %}
+              </ul>
+            {% endif %}
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="id_barangay">{{ form.barangay.label }}</label>
+              {{ form.barangay }}
+              {% if form.barangay.errors %}
+                <ul class="form-errors">
+                  {% for error in form.barangay.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+            <div class="form-group">
+              <label for="id_city">{{ form.city.label }}</label>
+              {{ form.city }}
+              {% if form.city.errors %}
+                <ul class="form-errors">
+                  {% for error in form.city.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="id_province">{{ form.province.label }}</label>
+              {{ form.province }}
+              {% if form.province.errors %}
+                <ul class="form-errors">
+                  {% for error in form.province.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+            <div class="form-group">
+              <label for="id_zip_code">{{ form.zip_code.label }}</label>
+              {{ form.zip_code }}
+              {% if form.zip_code.errors %}
+                <ul class="form-errors">
+                  {% for error in form.zip_code.errors %}<li>{{ error }}</li>{% endfor %}
+                </ul>
+              {% endif %}
+            </div>
+          </div>
+        </div>
+
+        <!-- Meetup Details (hidden for courier) -->
+        <div class="form-section" id="meetupSection" style="display:none;">
+          <h2 class="form-section__title">Meetup Details</h2>
+          <div class="form-group">
+            <label for="id_meetup_details">{{ form.meetup_details.label }}</label>
+            {{ form.meetup_details }}
+            {% if form.meetup_details.help_text %}
+              <small class="form-help">{{ form.meetup_details.help_text }}</small>
+            {% endif %}
+            {% if form.meetup_details.errors %}
+              <ul class="form-errors">
+                {% for error in form.meetup_details.errors %}<li>{{ error }}</li>{% endfor %}
+              </ul>
+            {% endif %}
+          </div>
+        </div>
+
+        <!-- Fulfillment Method -->
+        <div class="form-section">
+          <h2 class="form-section__title">Fulfillment Method</h2>
+          <div class="radio-group">
+            {% for radio in form.fulfillment_method %}
+              <label class="radio-option">
+                {{ radio.tag }}
+                <span>{{ radio.choice_label }}</span>
+                {% if radio.choice_label == 'Courier' %}
+                  <small class="form-help" style="margin-left: auto;">+ ₱150.00</small>
+                {% else %}
+                  <small class="form-help" style="margin-left: auto;">Free</small>
+                {% endif %}
+              </label>
+            {% endfor %}
+          </div>
+          {% if form.fulfillment_method.errors %}
+            <ul class="form-errors">
+              {% for error in form.fulfillment_method.errors %}<li>{{ error }}</li>{% endfor %}
+            </ul>
+          {% endif %}
+        </div>
+
+        <!-- Payment Method -->
+        <div class="form-section">
+          <h2 class="form-section__title">Payment Method</h2>
+          <div class="radio-group">
+            {% for radio in form.payment_method %}
+              <label class="radio-option">
+                {{ radio.tag }}
+                <span>{{ radio.choice_label }}</span>
+              </label>
+            {% endfor %}
+          </div>
+          {% if form.payment_method.errors %}
+            <ul class="form-errors">
+              {% for error in form.payment_method.errors %}<li>{{ error }}</li>{% endfor %}
+            </ul>
+          {% endif %}
+        </div>
+
+        <button type="submit" class="btn btn--primary btn--add-to-cart" id="placeOrderBtn">
+          Place Order
+        </button>
+      </form>
+    </div>
+
+    <!-- Order summary sidebar -->
+    <div class="order-summary">
+      <h3 class="order-summary__title">Order Summary</h3>
+
+      {% for item in cart_items %}
+        <div class="order-summary__item">
+          <span class="order-summary__item-name">
+            {{ item.product.name }}
+            <small>({{ item.variant.size }}{% if item.variant.color %} / {{ item.variant.color }}{% endif %})</small>
+            × {{ item.quantity }}
+          </span>
+          <span>₱{{ item.total|floatformat:2 }}</span>
+        </div>
+      {% endfor %}
+
+      <hr class="order-summary__divider" />
+
+      <div class="order-summary__item">
+        <span class="order-summary__item-name">Subtotal</span>
+        <span>₱{{ subtotal|floatformat:2 }}</span>
+      </div>
+
+      <div class="order-summary__item" id="shippingRow">
+        <span class="order-summary__item-name">Shipping</span>
+        <span id="shippingFee">₱{{ shipping_fee_courier|floatformat:2 }}</span>
+      </div>
+
+      <hr class="order-summary__divider" />
+
+      <div class="order-summary__total">
+        <span>Total</span>
+        <span class="order-summary__total-value" id="orderTotal">
+          ₱{{ subtotal|add:shipping_fee_courier|floatformat:2 }}
+        </span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<script>
+  // Update shipping fee, total, and address/meetup sections when fulfillment method changes
+  const subtotal = {{ subtotal|floatformat:2 }};
+  const courierFee = {{ shipping_fee_courier|floatformat:2 }};
+  const meetupFee = {{ shipping_fee_meetup|floatformat:2 }};
+  const addressSection = document.getElementById('addressSection');
+  const meetupSection = document.getElementById('meetupSection');
+
+  function updateFulfillment(value) {
+    const fee = value === 'meetup' ? meetupFee : courierFee;
+    document.getElementById('shippingFee').textContent = '₱' + fee.toFixed(2);
+    document.getElementById('orderTotal').textContent = '₱' + (subtotal + fee).toFixed(2);
+    // Toggle sections
+    addressSection.style.display = value === 'meetup' ? 'none' : '';
+    meetupSection.style.display = value === 'meetup' ? '' : 'none';
+  }
+
+  document.querySelectorAll('input[name="fulfillment_method"]').forEach(radio => {
+    radio.addEventListener('change', function() { updateFulfillment(this.value); });
+  });
+
+  // Initialize on page load
+  const checkedFulfillment = document.querySelector('input[name="fulfillment_method"]:checked');
+  if (checkedFulfillment) updateFulfillment(checkedFulfillment.value);
+</script>
+{% endblock %}

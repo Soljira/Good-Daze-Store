@@ -1,0 +1,64 @@
+{% extends 'base.html' %}
+
+{% block title %}Create Account – Good Daze{% endblock %}
+
+{% block content %}
+<div class="auth-layout">
+  <div class="auth-card">
+    <div class="auth-card__header">
+      <h1 class="auth-card__title">Create Account</h1>
+      <p class="auth-card__subtitle">Join Good Daze to track your orders and save your details.</p>
+    </div>
+
+    <form method="post" class="auth-form" id="registerForm" novalidate>
+      {% csrf_token %}
+
+      <div class="form-group">
+        <label for="{{ form.email.id_for_label }}">{{ form.email.label }}</label>
+        {{ form.email }}
+        {% if form.email.errors %}
+          <ul class="form-errors">{% for e in form.email.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="{{ form.phone.id_for_label }}">{{ form.phone.label }}</label>
+        {{ form.phone }}
+        {% if form.phone.help_text %}<small class="form-help">{{ form.phone.help_text }}</small>{% endif %}
+        {% if form.phone.errors %}
+          <ul class="form-errors">{% for e in form.phone.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="{{ form.password1.id_for_label }}">Password</label>
+        {{ form.password1 }}
+        {% if form.password1.errors %}
+          <ul class="form-errors">{% for e in form.password1.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="{{ form.password2.id_for_label }}">Confirm Password</label>
+        {{ form.password2 }}
+        {% if form.password2.errors %}
+          <ul class="form-errors">{% for e in form.password2.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      {% if form.non_field_errors %}
+        <ul class="form-errors">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+      {% endif %}
+
+      <button type="submit" class="btn btn--primary btn--add-to-cart" id="registerBtn">
+        Create Account
+      </button>
+    </form>
+
+    <p class="auth-card__footer">
+      Already have an account?
+      <a href="{% url 'accounts:login' %}" class="auth-link">Sign in</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,239 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}{{ product.name }} – Good Daze{% endblock %}
+
+{% block content %}
+<div class="product-detail">
+  <!-- Breadcrumb -->
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <a href="{% url 'catalog:product_list' %}">Products</a>
+    <span class="breadcrumb__sep">›</span>
+    <a href="{% url 'catalog:product_by_category' product.category.slug %}">{{ product.category.name }}</a>
+    <span class="breadcrumb__sep">›</span>
+    <span>{{ product.name }}</span>
+  </nav>
+
+  <div class="product-detail__layout">
+    <!-- Image Gallery -->
+    <div class="product-gallery">
+      <div class="product-gallery__main">
+        {% if images %}
+          <img
+            id="mainProductImage"
+            src="{{ images.0.image.url }}"
+            alt="{% if images.0.alt_text %}{{ images.0.alt_text }}{% else %}{{ product.name }}{% endif %}"
+            class="product-gallery__main-img"
+            loading="lazy"
+          />
+        {% else %}
+          <img src="{% static 'img/placeholder.png' %}" alt="{{ product.name }}" class="product-gallery__main-img" />
+        {% endif %}
+      </div>
+      {% if images|length > 1 %}
+      <div class="product-gallery__thumbs">
+        {% for img in images %}
+          <button
+            class="product-gallery__thumb-btn{% if forloop.first %} product-gallery__thumb-btn--active{% endif %}"
+            onclick="switchImage(this, '{{ img.image.url }}')"
+            type="button"
+            aria-label="View image {{ forloop.counter }}"
+          >
+            <img src="{{ img.image.url }}" alt="" loading="lazy" />
+          </button>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+
+    <!-- Product Info -->
+    <div class="product-info">
+      <h1 class="product-info__name">{{ product.name }}</h1>
+
+      <p class="product-info__price" id="selectedPrice">
+        ₱<span id="priceValue">{{ product.base_price }}</span>
+      </p>
+
+      <!-- Size Selector -->
+      <div class="variant-selector" id="sizeSelector">
+        <p class="variant-selector__label">Size: <strong id="selectedSizeLabel">—</strong></p>
+        <div class="variant-selector__options" role="group" aria-label="Select size">
+          {% for size, size_variants in sizes_list %}
+            {% with any_in_stock=False %}
+              {% for v in size_variants %}{% if v.stock_quantity > 0 %}{% with any_in_stock=True %}{% endwith %}{% endif %}{% endfor %}
+            {% endwith %}
+            <button
+              type="button"
+              class="variant-btn variant-btn--size"
+              data-size="{{ size }}"
+              onclick="selectSize(this, '{{ size }}')"
+              aria-pressed="false"
+            >{{ size }}</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <!-- Color Selector (shown only when size has multiple colors) -->
+      <div class="variant-selector" id="colorSelector" style="display:none;">
+        <p class="variant-selector__label">Color: <strong id="selectedColorLabel">—</strong></p>
+        <div class="variant-selector__options" id="colorOptions" role="group" aria-label="Select color">
+          <!-- populated by JS -->
+        </div>
+      </div>
+
+      <!-- Stock Status -->
+      <div id="stockStatus" class="stock-badge" style="display:none;"></div>
+
+      <!-- Quantity + Add to Cart -->
+      <form id="addToCartForm" method="post" action="" style="display:none;">
+        {% csrf_token %}
+        <div class="qty-add">
+          <label for="qtyInput" class="qty-add__label">Qty:</label>
+          <input
+            type="number"
+            id="qtyInput"
+            name="quantity"
+            value="1"
+            min="1"
+            max="1"
+            class="qty-add__input"
+          />
+          <button type="submit" class="btn btn--primary btn--add-to-cart" id="addToCartBtn">
+            Add to Cart
+          </button>
+        </div>
+      </form>
+
+      <p id="noVariantMsg" class="variant-selector__hint">Select a size to continue.</p>
+
+      <!-- Description -->
+      {% if product.description %}
+      <div class="product-info__description">
+        <h2 style="font-size:1rem;font-weight:600;margin-bottom:var(--space-sm);">Product Details</h2>
+        <p style="color:var(--color-text-muted);line-height:1.7;">{{ product.description|linebreaksbr }}</p>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<script>
+// Variant data from server
+const VARIANTS = {{ variants_json|safe }};
+
+let selectedSize = null;
+let selectedColor = null;
+let selectedVariant = null;
+
+function selectSize(btn, size) {
+  selectedSize = size;
+  selectedColor = null;
+  selectedVariant = null;
+
+  // Update size button states
+  document.querySelectorAll('.variant-btn--size').forEach(b => {
+    b.classList.toggle('variant-btn--active', b === btn);
+    b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+  });
+  document.getElementById('selectedSizeLabel').textContent = size;
+
+  // Filter variants for this size
+  const sizeVariants = VARIANTS.filter(v => v.size === size);
+
+  // Color selector
+  const colorSelector = document.getElementById('colorSelector');
+  const colorOptions = document.getElementById('colorOptions');
+  const colors = [...new Set(sizeVariants.map(v => v.color).filter(c => c))];
+
+  if (colors.length > 1) {
+    colorOptions.innerHTML = '';
+    colors.forEach(color => {
+      const colorVariant = sizeVariants.find(v => v.color === color);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'variant-btn variant-btn--color';
+      btn.dataset.color = color;
+      btn.textContent = color;
+      btn.setAttribute('aria-pressed', 'false');
+      if (colorVariant && colorVariant.stock === 0) btn.classList.add('variant-btn--disabled');
+      btn.onclick = function() { selectColor(this, color); };
+      colorOptions.appendChild(btn);
+    });
+    colorSelector.style.display = '';
+    updateCartForm(null);
+  } else {
+    colorSelector.style.display = 'none';
+    // Auto-select the only color
+    const variant = sizeVariants[0] || null;
+    selectedColor = variant ? (variant.color || '') : null;
+    selectedVariant = variant;
+    updateCartForm(variant);
+  }
+}
+
+function selectColor(btn, color) {
+  selectedColor = color;
+  document.querySelectorAll('.variant-btn--color').forEach(b => {
+    b.classList.toggle('variant-btn--active', b === btn);
+    b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+  });
+  document.getElementById('selectedColorLabel').textContent = color;
+
+  const variant = VARIANTS.find(v => v.size === selectedSize && v.color === color) || null;
+  selectedVariant = variant;
+  updateCartForm(variant);
+}
+
+function updateCartForm(variant) {
+  const form = document.getElementById('addToCartForm');
+  const stockBadge = document.getElementById('stockStatus');
+  const noMsg = document.getElementById('noVariantMsg');
+  const qtyInput = document.getElementById('qtyInput');
+  const priceEl = document.getElementById('priceValue');
+
+  if (!variant) {
+    form.style.display = 'none';
+    stockBadge.style.display = 'none';
+    noMsg.style.display = '';
+    noMsg.textContent = selectedSize ? 'Select a color to continue.' : 'Select a size to continue.';
+    return;
+  }
+
+  noMsg.style.display = 'none';
+  priceEl.textContent = parseFloat(variant.price).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+  // Update form action URL
+  form.action = '/cart/add/' + variant.id + '/';
+
+  // Update quantity max
+  qtyInput.max = variant.stock;
+  if (parseInt(qtyInput.value) > variant.stock) qtyInput.value = Math.max(1, variant.stock);
+
+  // Stock badge
+  stockBadge.style.display = '';
+  stockBadge.className = 'stock-badge';
+  if (variant.stock_status === 'out_of_stock') {
+    stockBadge.textContent = 'Out of Stock';
+    stockBadge.classList.add('stock-badge--out');
+    form.style.display = 'none';
+    noMsg.style.display = '';
+    noMsg.textContent = 'This variant is currently out of stock.';
+  } else if (variant.stock_status === 'low_stock') {
+    stockBadge.textContent = 'Only ' + variant.stock + ' left!';
+    stockBadge.classList.add('stock-badge--low');
+    form.style.display = '';
+  } else {
+    stockBadge.textContent = 'In Stock';
+    stockBadge.classList.add('stock-badge--in');
+    form.style.display = '';
+  }
+}
+
+function switchImage(btn, url) {
+  document.getElementById('mainProductImage').src = url;
+  document.querySelectorAll('.product-gallery__thumb-btn').forEach(b => {
+    b.classList.toggle('product-gallery__thumb-btn--active', b === btn);
+  });
+}
+</script>
+{% endblock %}

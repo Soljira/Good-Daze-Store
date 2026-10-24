@@ -1,0 +1,59 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Good Daze – Filipino Streetwear{% endblock %}
+
+{% block content %}
+<!-- Hero Section -->
+<section class="hero-section">
+  <div class="hero-content">
+    <h1 class="hero-title">GOOD DAZE</h1>
+    <p class="hero-tagline">Filipino Streetwear</p>
+    <a href="{% url 'catalog:product_list' %}" class="hero-cta">Shop Now</a>
+  </div>
+</section>
+
+<!-- Featured Products Section -->
+<section class="featured-section">
+  <div class="section-header">
+    <h2 class="section-title">Latest Drops</h2>
+    <a href="{% url 'catalog:product_list' %}" class="section-link">View All &rarr;</a>
+  </div>
+
+  {% if categories %}
+  <div class="category-chips">
+    <a href="{% url 'catalog:product_list' %}" class="chip chip--active">All</a>
+    {% for cat in categories %}
+      <a href="{% url 'catalog:product_by_category' cat.slug %}" class="chip">{{ cat.name }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <div class="product-grid">
+    {% for product in featured_products %}
+      <a href="{% url 'catalog:product_detail' product.slug %}" class="product-card">
+        {% if product.primary_image %}
+          <div class="product-card__image">
+            <img src="{{ product.primary_image.image.url }}" alt="{{ product.primary_image.alt_text|default:product.name }}" loading="lazy" />
+          </div>
+        {% else %}
+          <div class="product-card__image product-card__image--placeholder">
+            <img src="{% static 'img/placeholder.png' %}" alt="{{ product.name }}" onerror="this.style.display='none'" />
+          </div>
+        {% endif %}
+        <div class="info product-card__info">
+          {% if product.category %}
+            <p class="category product-card__category">{{ product.category.name }}</p>
+          {% endif %}
+          <h3 class="name product-card__name">{{ product.name }}</h3>
+          <p class="price product-card__price">₱{{ product.base_price|floatformat:2 }}</p>
+        </div>
+      </a>
+    {% empty %}
+      <div class="empty-state">
+        <p>New drops coming soon</p>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,70 @@
+{% extends 'base.html' %}
+{% load humanize %}
+
+{% block title %}My Account – Good Daze{% endblock %}
+
+{% block content %}
+<div class="account-layout">
+  <div class="account-header">
+    <h1 class="page-title">My Account</h1>
+    <p class="account-email">{{ request.user.email }}</p>
+  </div>
+
+  <div class="account-grid">
+    <!-- Sidebar -->
+    <nav class="account-sidebar">
+      <a href="{% url 'accounts:dashboard' %}" class="account-nav-link account-nav-link--active">My Orders</a>
+      <a href="{% url 'accounts:profile_edit' %}" class="account-nav-link">Saved Address</a>
+      <form method="post" action="{% url 'accounts:logout' %}" style="margin-top: auto;">
+        {% csrf_token %}
+        <button type="submit" class="account-nav-link account-nav-link--danger" style="background:none;border:none;cursor:pointer;width:100%;text-align:left;">
+          Sign Out
+        </button>
+      </form>
+    </nav>
+
+    <!-- Order history -->
+    <div class="account-content">
+      <h2 class="section-title" style="font-size:1.1rem;">Order History</h2>
+
+      {% if orders %}
+        <div class="order-history">
+          {% for order in orders %}
+            <div class="order-history-card">
+              <div class="order-history-card__header">
+                <span class="order-history-card__ref">{{ order.reference_number }}</span>
+                <span class="status-badge status-badge--{{ order.order_status }}">{{ order.get_order_status_display }}</span>
+                <span class="status-badge status-badge--{{ order.payment_status }}">{{ order.get_payment_status_display }}</span>
+              </div>
+              <div class="order-history-card__meta">
+                <span>{{ order.created_at|date:"M d, Y" }}</span>
+                <span>{{ order.items.count }} item{{ order.items.count|pluralize }}</span>
+                <span class="order-history-card__total">₱{{ order.total_amount|floatformat:2 }}</span>
+              </div>
+              <div class="order-history-card__items">
+                {% for item in order.items.all|slice:":3" %}
+                  <span class="order-history-card__item-name">{{ item.product_name_snapshot }} ({{ item.size_snapshot }}) ×{{ item.quantity }}</span>
+                {% endfor %}
+                {% if order.items.count > 3 %}
+                  <span class="order-history-card__item-name" style="color:var(--color-text-dim);">
+                    +{{ order.items.count|add:"-3" }} more
+                  </span>
+                {% endif %}
+              </div>
+              <a href="{% url 'orders:order_status_lookup' %}?ref={{ order.reference_number }}" class="btn btn--secondary" style="display:inline-block;margin-top:var(--space-sm);padding:0.4rem 0.9rem;font-size:0.85rem;">
+                View Details →
+              </a>
+            </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty-state" style="padding: var(--space-2xl) var(--space-md);">
+          <p style="font-size:2rem;margin-bottom:var(--space-md);">🛍️</p>
+          <p style="color:var(--color-text-muted);">You haven't placed any orders yet.</p>
+          <a href="{% url 'catalog:product_list' %}" class="btn btn--primary" style="margin-top:var(--space-lg);">Shop Now</a>
+        </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+{% endblock %}

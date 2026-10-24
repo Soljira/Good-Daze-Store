@@ -1,0 +1,117 @@
+{% extends 'base.html' %}
+{% load humanize %}
+
+{% block title %}Order Confirmed – {{ order.reference_number }} – Good Daze{% endblock %}
+
+{% block content %}
+<section class="confirmation-section">
+  <div class="confirmation-check">✓</div>
+  <h1 class="page-title">Order Confirmed!</h1>
+  <p style="color: var(--color-text-muted); margin-bottom: var(--space-lg);">
+    Thank you for your order. Here's your reference number:
+  </p>
+
+  <div class="confirmation-ref">{{ order.reference_number }}</div>
+
+  <p style="color: var(--color-text-muted); font-size: 0.9rem; margin-bottom: var(--space-xl);">
+    Save this reference number. You'll need it along with your phone number to check your order status.
+  </p>
+
+  <!-- Payment instructions -->
+  <div class="payment-instructions">
+    {% if order.payment_method == 'cod' %}
+      <h3>💵 Cash on Delivery</h3>
+      <p>Please prepare the exact amount for delivery:</p>
+      <p class="amount">₱{{ order.total_amount|floatformat:2 }}</p>
+      <p>Our courier will collect payment upon delivery. Please have the amount ready to avoid delays.</p>
+
+    {% elif order.payment_method == 'gcash' %}
+      <h3>📱 GCash Payment</h3>
+      <p>Please send your payment to:</p>
+      <p><strong>GCash Number:</strong> {{ gcash_number }}</p>
+      <p><strong>Account Name:</strong> {{ gcash_account_name }}</p>
+      <p class="amount">Amount: ₱{{ order.total_amount|floatformat:2 }}</p>
+      <p><strong>Reference:</strong> Use <code style="color: var(--color-accent);">{{ order.reference_number }}</code> as your GCash reference/message.</p>
+      <p style="margin-top: var(--space-md); font-size: 0.85rem;">
+        After sending, your payment will be manually verified against our GCash transaction history.
+        Status will update to "Paid" once confirmed.
+      </p>
+
+    {% elif order.payment_method == 'bank_transfer' %}
+      <h3>🏦 Bank Transfer</h3>
+      <p>Please transfer your payment to:</p>
+      <p><strong>Bank:</strong> {{ bank_name }}</p>
+      <p><strong>Account Number:</strong> {{ bank_account_number }}</p>
+      <p><strong>Account Name:</strong> {{ bank_account_name }}</p>
+      <p class="amount">Amount: ₱{{ order.total_amount|floatformat:2 }}</p>
+      <p><strong>Reference:</strong> Use <code style="color: var(--color-accent);">{{ order.reference_number }}</code> as your transfer reference.</p>
+      <p style="margin-top: var(--space-md); font-size: 0.85rem;">
+        After transferring, your payment will be manually verified against our bank transaction history.
+        Status will update to "Paid" once confirmed.
+      </p>
+    {% endif %}
+  </div>
+
+  <!-- Payment reference submission (GCash / Bank Transfer only) -->
+  {% if payment_ref_form %}
+    <div class="payment-ref-card" style="background: var(--color-bg-card); padding: var(--space-lg); border-radius: var(--radius-md); margin-top: var(--space-lg); text-align: left;">
+      {% if order.payment_reference %}
+        <p style="color: var(--color-success); font-weight: 600;">
+          ✓ Payment reference submitted: <code style="color: var(--color-accent);">{{ order.payment_reference }}</code>
+        </p>
+        <p style="color: var(--color-text-muted); font-size: 0.85rem; margin-top: var(--space-sm);">
+          The store owner will verify your payment shortly.
+        </p>
+      {% else %}
+        <h4 style="margin-bottom: var(--space-sm);">Submit Payment Reference</h4>
+        <p style="color: var(--color-text-muted); font-size: 0.9rem; margin-bottom: var(--space-md);">
+          After you've sent your payment, enter the reference number from your receipt below.
+        </p>
+        <form method="post" action="{% url 'orders:submit_payment_reference' order.reference_number %}" style="display: flex; gap: var(--space-sm); align-items: flex-start; flex-wrap: wrap;">
+          {% csrf_token %}
+          <div style="flex: 1; min-width: 200px;">
+            {{ payment_ref_form.payment_reference }}
+            {% if payment_ref_form.payment_reference.errors %}
+              <ul class="form-errors">
+                {% for error in payment_ref_form.payment_reference.errors %}<li>{{ error }}</li>{% endfor %}
+              </ul>
+            {% endif %}
+          </div>
+          <button type="submit" class="btn btn--secondary" style="white-space: nowrap;">Submit Reference</button>
+        </form>
+      {% endif %}
+    </div>
+  {% endif %}
+
+  <!-- Order summary -->
+  <div class="order-detail-card" style="text-align: left;">
+    <h3>Order Summary</h3>
+    {% for item in items %}
+      <div class="order-detail-row">
+        <span>
+          {{ item.product_name_snapshot }}
+          <small style="color: var(--color-text-dim);">
+            ({{ item.size_snapshot }}{% if item.color_snapshot %} / {{ item.color_snapshot }}{% endif %})
+            × {{ item.quantity }}
+          </small>
+        </span>
+        <span>₱{{ item.line_total|floatformat:2 }}</span>
+      </div>
+    {% endfor %}
+    <div class="order-detail-row" style="color: var(--color-text-dim);">
+      <span>Shipping ({{ order.get_fulfillment_method_display }})</span>
+      <span>₱{{ order.shipping_fee|floatformat:2 }}</span>
+    </div>
+    <div class="order-detail-row" style="font-weight: 700; font-size: 1.1rem; border-top: 1px solid var(--color-border-light); padding-top: var(--space-md);">
+      <span>Total</span>
+      <span style="color: var(--color-accent);">₱{{ order.total_amount|floatformat:2 }}</span>
+    </div>
+  </div>
+
+  <!-- Actions -->
+  <div style="display: flex; gap: var(--space-md); justify-content: center; flex-wrap: wrap; margin-top: var(--space-xl);">
+    <a href="{% url 'orders:order_status_lookup' %}" class="btn btn--secondary">Check Order Status</a>
+    <a href="{% url 'catalog:product_list' %}" class="btn btn--primary">Continue Shopping</a>
+  </div>
+</section>
+{% endblock %}

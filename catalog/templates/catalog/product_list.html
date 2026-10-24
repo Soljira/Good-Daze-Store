@@ -1,0 +1,58 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}
+  {% if current_category %}{{ current_category.name }} – {% endif %}Products – Good Daze
+{% endblock %}
+
+{% block content %}
+<section class="catalog-section">
+  <h1 class="page-title">
+    {% if current_category %}{{ current_category.name }}{% else %}All Products{% endif %}
+  </h1>
+
+  <!-- Category filter chips -->
+  <div class="category-chips">
+    <a href="{% url 'catalog:product_list' %}"
+       class="chip {% if not current_category %}chip--active{% endif %}">All</a>
+    {% for cat in categories %}
+      <a href="{% url 'catalog:product_by_category' cat.slug %}"
+         class="chip {% if current_category.slug == cat.slug %}chip--active{% endif %}">
+        {{ cat.name }}
+      </a>
+    {% endfor %}
+  </div>
+
+  <!-- Product grid -->
+  <div class="product-grid">
+    {% for product in products %}
+      <a href="{% url 'catalog:product_detail' product.slug %}" class="product-card">
+        {% if product.primary_image %}
+          <div class="product-card__image">
+            <img src="{{ product.primary_image.image.url }}" alt="{{ product.primary_image.alt_text|default:product.name }}" loading="lazy" />
+          </div>
+        {% else %}
+          <div class="product-card__image product-card__image--placeholder">
+            <span>No Image</span>
+          </div>
+        {% endif %}
+        <div class="product-card__info">
+          <p class="product-card__category">{{ product.category.name }}</p>
+          <h3 class="product-card__name">{{ product.name }}</h3>
+          <p class="product-card__price">₱{{ product.base_price|floatformat:2 }}</p>
+          {% with variant_count=product.variants.count %}
+            {% if variant_count > 0 %}
+              <p class="product-card__variants">{{ variant_count }} variant{{ variant_count|pluralize }}</p>
+            {% endif %}
+          {% endwith %}
+        </div>
+      </a>
+    {% empty %}
+      <div class="empty-state">
+        <p>No products available yet.</p>
+        <p>New drops coming soon! 🔥</p>
+      </div>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,380 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Your Cart – Good Daze{% endblock %}
+
+{% block content %}
+<style>
+  .cart-page {
+    padding: 1rem 0;
+  }
+  .cart-page h2.page-title {
+    font-size: 1.75rem;
+    font-weight: 700;
+    margin-bottom: 1.25rem;
+    color: var(--primary-color, #1a2a3a);
+  }
+  /* Messages and alert styles */
+  .messages-container {
+    margin-bottom: 1.5rem;
+  }
+  .alert {
+    padding: 0.75rem 1rem;
+    border-radius: 6px;
+    margin-bottom: 0.5rem;
+    font-size: 0.95rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .alert-warning {
+    background-color: #fff3cd;
+    color: #856404;
+    border: 1px solid #ffeeba;
+  }
+  .alert-success {
+    background-color: #d4edda;
+    color: #155724;
+    border: 1px solid #c3e6cb;
+  }
+  .alert-error, .alert-danger {
+    background-color: #f8d7da;
+    color: #721c24;
+    border: 1px solid #f5c6cb;
+  }
+  .alert-info {
+    background-color: #d1ecf1;
+    color: #0c5460;
+    border: 1px solid #bee5eb;
+  }
+  /* Empty state */
+  .cart-empty-box {
+    text-align: center;
+    padding: 3.5rem 1.5rem;
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    margin: 1.5rem 0;
+  }
+  .cart-empty-box p {
+    font-size: 1.25rem;
+    color: #555;
+    margin-bottom: 1.5rem;
+  }
+  /* Table layout for desktop */
+  .cart-table-wrapper {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    overflow-x: auto;
+    margin-bottom: 1.5rem;
+  }
+  .cart-table {
+    width: 100%;
+    border-collapse: collapse;
+    text-align: left;
+  }
+  .cart-table th {
+    background: #f8f9fa;
+    padding: 0.85rem 1rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: #495057;
+    border-bottom: 2px solid #dee2e6;
+  }
+  .cart-table td {
+    padding: 1rem;
+    vertical-align: middle;
+    border-bottom: 1px solid #e9ecef;
+  }
+  .cart-table tr:last-child td {
+    border-bottom: none;
+  }
+  .cart-row.warning-row {
+    background-color: #fffdf2;
+  }
+  .item-desc {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .item-name {
+    font-weight: 600;
+    color: var(--primary-color, #1a2a3a);
+  }
+  .item-warning-msg {
+    color: #dc3545;
+    font-size: 0.8rem;
+    font-weight: 500;
+  }
+  .item-variant-badge {
+    display: inline-block;
+    background: #f1f3f5;
+    color: #495057;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    font-size: 0.85rem;
+    font-weight: 500;
+  }
+  .item-price, .item-total {
+    font-size: 0.95rem;
+    color: #212529;
+  }
+  .item-total {
+    font-weight: 600;
+  }
+  .qty-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+  .qty-input {
+    width: 60px;
+    padding: 0.35rem 0.45rem;
+    font-size: 0.9rem;
+    border: 1px solid #ced4da;
+    border-radius: 4px;
+    text-align: center;
+  }
+  .btn-update {
+    background: #e9ecef;
+    border: 1px solid #ced4da;
+    color: #495057;
+    padding: 0.35rem 0.65rem;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: background 0.15s ease;
+  }
+  .btn-update:hover {
+    background: #dee2e6;
+  }
+  .remove-form {
+    display: inline;
+    margin: 0;
+  }
+  .btn-remove {
+    background: transparent;
+    border: none;
+    color: #dc3545;
+    font-size: 0.85rem;
+    cursor: pointer;
+    padding: 0.25rem 0.5rem;
+    border-radius: 4px;
+    transition: background 0.15s ease, text-decoration 0.15s ease;
+  }
+  .btn-remove:hover {
+    background: #fee2e2;
+    text-decoration: underline;
+  }
+  /* Summary card */
+  .cart-footer {
+    display: flex;
+    justify-content: flex-end;
+  }
+  .cart-summary-box {
+    background: #ffffff;
+    border: 1px solid #e0e0e0;
+    border-radius: 8px;
+    padding: 1.5rem;
+    width: 100%;
+    max-width: 420px;
+  }
+  .subtotal-line {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    font-size: 1.2rem;
+    margin-bottom: 0.4rem;
+  }
+  .subtotal-line .label {
+    font-weight: 600;
+    color: #495057;
+  }
+  .subtotal-line .amount {
+    font-size: 1.4rem;
+    font-weight: 700;
+    color: var(--primary-color, #1a2a3a);
+  }
+  .shipping-hint {
+    font-size: 0.85rem;
+    color: #6c757d;
+    margin: 0 0 1.25rem 0;
+  }
+  .cart-cta-buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .btn {
+    display: inline-block;
+    padding: 0.75rem 1.25rem;
+    border-radius: 6px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    text-decoration: none;
+    text-align: center;
+    cursor: pointer;
+    box-sizing: border-box;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+  }
+  .btn-primary {
+    background: var(--primary-color, #1a2a3a);
+    color: #ffffff;
+    border: 1px solid var(--primary-color, #1a2a3a);
+  }
+  .btn-primary:hover {
+    opacity: 0.9;
+  }
+  .btn-secondary {
+    background: #ffffff;
+    color: #495057;
+    border: 1px solid #ced4da;
+  }
+  .btn-secondary:hover {
+    background: #f8f9fa;
+  }
+
+  /* Responsive styles for mobile (<= 640px) */
+  @media (max-width: 640px) {
+    .cart-table thead {
+      display: none;
+    }
+    .cart-table, .cart-table tbody, .cart-table tr, .cart-table td {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+    }
+    .cart-table tr {
+      border-bottom: 2px solid #e9ecef;
+      padding: 0.75rem 0;
+    }
+    .cart-table td {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.45rem 1rem;
+      border-bottom: none;
+    }
+    .cart-table td::before {
+      content: attr(data-label);
+      font-weight: 600;
+      font-size: 0.85rem;
+      color: #6c757d;
+    }
+    .cart-table td.product-cell {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0.25rem;
+    }
+    .cart-table td.product-cell::before {
+      display: none;
+    }
+    .cart-summary-box {
+      max-width: 100%;
+    }
+  }
+</style>
+
+<div class="cart-page">
+  <h2 class="page-title">Your Cart</h2>
+
+  {% if messages %}
+    <div class="messages-container">
+      {% for message in messages %}
+        <div class="alert alert-{{ message.tags|default:'info' }}">
+          {{ message }}
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+
+  {% if not cart_items %}
+    <div class="cart-empty-box">
+      <p>Your cart is empty</p>
+      <a href="{% url 'catalog:product_list' %}" class="btn btn-primary">Continue Shopping</a>
+    </div>
+  {% else %}
+    <div class="cart-content">
+      <div class="cart-table-wrapper">
+        <table class="cart-table">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Size / Color</th>
+              <th>Unit Price</th>
+              <th>Quantity</th>
+              <th>Line Total</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in cart_items %}
+              <tr class="cart-row{% if item.stock_warning %} warning-row{% endif %}">
+                <td class="product-cell" data-label="Product">
+                  <div class="item-desc">
+                    <span class="item-name">{{ item.product.name }}</span>
+                    {% if item.stock_warning %}
+                      <span class="item-warning-msg">{{ item.stock_warning }}</span>
+                    {% endif %}
+                  </div>
+                </td>
+                <td data-label="Size / Color">
+                  <span class="item-variant-badge">
+                    {{ item.variant.size }}{% if item.variant.color %} / {{ item.variant.color }}{% endif %}
+                  </span>
+                </td>
+                <td class="item-price" data-label="Unit Price">
+                  ₱{{ item.price|floatformat:2 }}
+                </td>
+                <td data-label="Quantity">
+                  <form action="{% url 'cart:cart_update' item.variant.id %}" method="post" class="qty-form">
+                    {% csrf_token %}
+                    <input
+                      type="number"
+                      name="quantity"
+                      value="{{ item.quantity }}"
+                      min="1"
+                      {% if item.variant.stock_quantity > 0 %}max="{{ item.variant.stock_quantity }}"{% endif %}
+                      class="qty-input"
+                      aria-label="Quantity for {{ item.product.name }}"
+                    />
+                    <button type="submit" class="btn-update">Update</button>
+                  </form>
+                </td>
+                <td class="item-total" data-label="Line Total">
+                  ₱{{ item.total|floatformat:2 }}
+                </td>
+                <td data-label="Action">
+                  <form action="{% url 'cart:cart_remove' item.variant.id %}" method="post" class="remove-form">
+                    {% csrf_token %}
+                    <button type="submit" class="btn-remove" aria-label="Remove {{ item.product.name }} from cart">
+                      &times; Remove
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="cart-footer">
+        <div class="cart-summary-box">
+          <div class="subtotal-line">
+            <span class="label">Subtotal:</span>
+            <span class="amount">₱{{ subtotal|floatformat:2 }}</span>
+          </div>
+          <p class="shipping-hint">Shipping fee calculated at checkout.</p>
+          <div class="cart-cta-buttons">
+            <a href="{% url 'orders:checkout' %}" class="btn btn-primary">Proceed to Checkout</a>
+            <a href="{% url 'catalog:product_list' %}" class="btn btn-secondary">Continue Shopping</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  {% endif %}
+</div>
+{% endblock %}

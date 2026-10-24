@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Shipping & Returns – Good Daze{% endblock %}
+
+{% block content %}
+<section class="policy-section">
+  <h1 class="page-title">Shipping & Returns</h1>
+  <p class="section-tagline">Guidelines on courier delivery, free meetup fulfillment, and our return policy.</p>
+
+  <div class="policy-content">
+    <!-- Shipping Information -->
+    <article class="policy-block">
+      <h2 class="policy-subtitle">Shipping Policy</h2>
+      <p>We deliver nationwide throughout the Philippines. All standard orders are handled by our trusted courier partners to ensure safe and prompt arrival.</p>
+
+      <div class="policy-cards">
+        <div class="policy-card">
+          <h3 class="policy-card__title">Courier Delivery</h3>
+          <p class="policy-card__highlight">₱150 flat rate</p>
+          <ul class="policy-card__details">
+            <li><strong>Metro Manila:</strong> 3–5 business days</li>
+            <li><strong>Provincial:</strong> 5–7 business days</li>
+          </ul>
+        </div>
+
+        <div class="policy-card">
+          <h3 class="policy-card__title">Meetup Fulfillment</h3>
+          <p class="policy-card__highlight">Free (₱0)</p>
+          <ul class="policy-card__details">
+            <li><strong>Location:</strong> TBA (To Be Announced)</li>
+            <li><strong>Details:</strong> Select meetup at checkout. Our team will contact you via text or Viber to confirm the meetup date and drop-off point.</li>
+          </ul>
+        </div>
+      </div>
+    </article>
+
+    <!-- Returns & Exchanges -->
+    <article class="policy-block">
+      <h2 class="policy-subtitle">Returns & Exchanges</h2>
+      <p>Your satisfaction with our garments matters. Please review our conditions below:</p>
+
+      <ul class="policy-list">
+        <li><strong>Notification Window:</strong> Contact our team within <strong>3 days</strong> of receiving your package to initiate a return or exchange request.</li>
+        <li><strong>Item Condition:</strong> All items must be unworn, unwashed, and in their original state with all original brand tags and packaging intact.</li>
+        <li><strong>Defective Items:</strong> Garments with manufacturing defects or damages upon delivery are eligible for immediate replacement at no extra shipping cost.</li>
+        <li><strong>Sale Items:</strong> Items purchased under special promotions or marked-down clearance are final sale and non-returnable unless defective.</li>
+      </ul>
+
+      <p class="policy-note">To initiate an exchange, please message our official Facebook page or email us with your order reference number and clear photos of the issue.</p>
+    </article>
+  </div>
+</section>
+{% endblock %}

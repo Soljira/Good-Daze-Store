@@ -1,0 +1,116 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="{% block meta_description %}Good Daze — Filipino Streetwear. Shop tees, hoodies, and accessories.{% endblock %}" />
+    <title>{% block title %}Good Daze – Filipino Streetwear{% endblock %}</title>
+    <!-- Open Graph / Social Sharing -->
+    <meta property="og:type" content="{% block og_type %}website{% endblock %}" />
+    <meta property="og:site_name" content="Good Daze" />
+    <meta property="og:title" content="{% block og_title %}Good Daze – Filipino Streetwear{% endblock %}" />
+    <meta property="og:description" content="{% block og_description %}Good Daze — Filipino Streetwear. Shop tees, hoodies, and accessories.{% endblock %}" />
+    <meta property="og:image" content="{% block og_image %}{% endblock %}" />
+    <meta property="og:url" content="{% block og_url %}{{ request.build_absolute_uri }}{% endblock %}" />
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="{% block twitter_title %}Good Daze – Filipino Streetwear{% endblock %}" />
+    <meta name="twitter:description" content="{% block twitter_description %}Good Daze — Filipino Streetwear. Shop tees, hoodies, and accessories.{% endblock %}" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="{% static 'css/style.css' %}" />
+</head>
+<body>
+    <!-- Header -->
+    <header class="site-header">
+        <div class="header-inner">
+            <a href="{% url 'storefront:home' %}" class="logo">GOOD DAZE</a>
+
+            <!-- Mobile menu toggle -->
+            <button class="nav-toggle" id="navToggle" aria-label="Toggle navigation" type="button">
+                <span class="nav-toggle__bar"></span>
+                <span class="nav-toggle__bar"></span>
+                <span class="nav-toggle__bar"></span>
+            </button>
+
+            <nav class="site-nav" id="siteNav">
+                <a href="{% url 'storefront:home' %}" class="site-nav__link">Home</a>
+                <a href="{% url 'catalog:product_list' %}" class="site-nav__link">Shop</a>
+                <a href="{% url 'orders:order_status_lookup' %}" class="site-nav__link">Track Order</a>
+                {% if user.is_authenticated %}
+                    {% if user.is_staff %}
+                        {# Store owner / staff — go straight to Django Admin #}
+                        <a href="/admin/" class="site-nav__link site-nav__register">Admin Panel</a>
+                    {% else %}
+                        {# Registered buyer #}
+                        <a href="{% url 'accounts:dashboard' %}" class="site-nav__link">My Account</a>
+                    {% endif %}
+                {% else %}
+                    {# Guest #}
+                    <a href="{% url 'accounts:login' %}" class="site-nav__link">Sign In</a>
+                    <a href="{% url 'accounts:register' %}" class="site-nav__link site-nav__register">Register</a>
+                {% endif %}
+                <a href="{% url 'cart:cart_detail' %}" class="site-nav__link site-nav__cart">
+                    Cart
+                    {% if cart|length > 0 %}
+                        <span class="cart-badge">{{ cart|length }}</span>
+                    {% endif %}
+                </a>
+            </nav>
+        </div>
+    </header>
+
+    <!-- Messages -->
+    {% if messages %}
+    <div class="messages-container">
+        {% for message in messages %}
+            <div class="alert alert--{{ message.tags }}" role="alert">
+                {{ message }}
+                <button class="alert__close" onclick="this.parentElement.remove()" type="button" aria-label="Close">&times;</button>
+            </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <!-- Main content -->
+    <main class="site-main">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Footer -->
+    <footer class="site-footer">
+        <div class="footer-inner">
+            <div class="footer-brand">
+                <p class="footer-logo">GOOD DAZE</p>
+                <p class="footer-tagline">Filipino Streetwear</p>
+            </div>
+            <div class="footer-links">
+                <h4 class="footer-heading">Shop</h4>
+                <a href="{% url 'catalog:product_list' %}">All Products</a>
+                <a href="{% url 'orders:order_status_lookup' %}">Track Order</a>
+            </div>
+            <div class="footer-links">
+                <h4 class="footer-heading">Info</h4>
+                <a href="{% url 'storefront:faq' %}">FAQ</a>
+                <a href="{% url 'storefront:shipping_returns' %}">Shipping & Returns</a>
+                <a href="{% url 'storefront:about' %}">About</a>
+                <a href="{% url 'storefront:contact' %}">Contact</a>
+                <a href="{% url 'storefront:privacy_policy' %}">Privacy Policy</a>
+            </div>
+        </div>
+        <div class="footer-bottom">
+            <p>&copy; 2026 Good Daze. All rights reserved.</p>
+        </div>
+    </footer>
+
+    <!-- Mobile nav toggle script -->
+    <script>
+        document.getElementById('navToggle')?.addEventListener('click', function() {
+            document.getElementById('siteNav').classList.toggle('site-nav--open');
+            this.classList.toggle('nav-toggle--active');
+        });
+    </script>
+</body>
+</html>

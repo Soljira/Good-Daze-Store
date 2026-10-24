@@ -1,0 +1,103 @@
+from django.db import models
+from cloudinary.models import CloudinaryField
+
+
+class Category(models.Model):
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=255, unique=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        verbose_name_plural = "Categories"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class Product(models.Model):
+    category = models.ForeignKey(
+        Category,
+        on_delete=models.PROTECT,
+        related_name="products",
+    )
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=255, unique=True)
+    description = models.TextField(blank=True)
+    base_price = models.DecimalField(max_digits=10, decimal_places=2)
+    is_published = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def primary_image(self):
+        """Return the first image by sort_order, or None."""
+        return self.images.order_by("sort_order").first()
+
+
+class ProductVariant(models.Model):
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="variants",
+    )
+    sku = models.CharField("SKU", max_length=50, unique=True)
+    size = models.CharField(max_length=20)
+    color = models.CharField(max_length=50, blank=True, default="")
+    price_override = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Leave blank to use the product's base price.",
+    )
+    stock_quantity = models.PositiveIntegerField(default=0)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        unique_together = ("product", "size", "color")
+        ordering = ["size", "color"]
+
+    def __str__(self):
+        label = f"{self.product.name} – {self.size}"
+        if self.color:
+            label += f" / {self.color}"
+        return label
+
+    @property
+    def price(self):
+        """Return price_override if set, otherwise the product base_price."""
+        if self.price_override is not None:
+            return self.price_override
+        return self.product.base_price
+
+    @property
+    def stock_status(self):
+        """Human-readable stock status for templates."""
+        if self.stock_quantity == 0:
+            return "out_of_stock"
+        elif self.stock_quantity <= 3:
+            return "low_stock"
+        return "in_stock"
+
+
+class ProductImage(models.Model):
+    product = models.ForeignKey(
+        Product,
+        on_delete=models.CASCADE,
+        related_name="images",
+    )
+    image = CloudinaryField("image")
+    alt_text = models.CharField(max_length=255, blank=True)
+    sort_order = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["sort_order"]
+
+    def __str__(self):
+        return f"{self.product.name} – Image {self.sort_order}"

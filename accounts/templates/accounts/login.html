@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+
+{% block title %}Sign In – Good Daze{% endblock %}
+
+{% block content %}
+<div class="auth-layout">
+  <div class="auth-card">
+    <div class="auth-card__header">
+      <h1 class="auth-card__title">Welcome Back</h1>
+      <p class="auth-card__subtitle">Sign in to view your orders and saved details.</p>
+    </div>
+
+    {% if messages %}
+      {% for message in messages %}
+        <div class="alert alert--{{ message.tags }}">{{ message }}</div>
+      {% endfor %}
+    {% endif %}
+
+    <form method="post" class="auth-form" id="loginForm">
+      {% csrf_token %}
+
+      <div class="form-group">
+        <label for="{{ form.username.id_for_label }}">Email Address</label>
+        {{ form.username }}
+        {% if form.username.errors %}
+          <ul class="form-errors">{% for e in form.username.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      <div class="form-group">
+        <label for="{{ form.password.id_for_label }}">Password</label>
+        {{ form.password }}
+        {% if form.password.errors %}
+          <ul class="form-errors">{% for e in form.password.errors %}<li>{{ e }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+
+      {% if form.non_field_errors %}
+        <ul class="form-errors">{% for e in form.non_field_errors %}<li>{{ e }}</li>{% endfor %}</ul>
+      {% endif %}
+
+      <button type="submit" class="btn btn--primary btn--add-to-cart" id="loginBtn">
+        Sign In
+      </button>
+    </form>
+
+    <p class="auth-card__footer">
+      <a href="{% url 'accounts:password_reset' %}" class="auth-link">Forgot password?</a>
+    </p>
+    <p class="auth-card__footer">
+      Don't have an account?
+      <a href="{% url 'accounts:register' %}" class="auth-link">Create one</a>
+    </p>
+  </div>
+</div>
+{% endblock %}

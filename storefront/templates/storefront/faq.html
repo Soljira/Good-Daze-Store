@@ -1,0 +1,83 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Frequently Asked Questions – Good Daze{% endblock %}
+
+{% block content %}
+<section class="faq-section">
+  <h1 class="page-title">Frequently Asked Questions</h1>
+  <p class="section-tagline">Everything you need to know about ordering, shipping, and returns.</p>
+
+  <div class="faq-list">
+    <details class="faq-item" open>
+      <summary class="faq-question">Paano mag-order?</summary>
+      <div class="faq-answer">
+        <ol>
+          <li><strong>Browse:</strong> Tingnan ang aming latest collection sa Shop page at pumili ng item.</li>
+          <li><strong>Add to Cart:</strong> Piliin ang iyong size at color, pagkatapos i-click ang "Add to Cart".</li>
+          <li><strong>Checkout:</strong> Pumunta sa Cart at i-click ang checkout. Ilagay ang iyong shipping details.</li>
+          <li><strong>Pay:</strong> Piliin ang payment method (COD, GCash, o Bank Transfer) at i-confirm ang order. Makakatanggap ka ng unique reference number.</li>
+        </ol>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Anong payment methods ang accepted?</summary>
+      <div class="faq-answer">
+        <p>Tumatanggap kami ng tatlong payment options:</p>
+        <ul>
+          <li><strong>Cash on Delivery (COD):</strong> Magbayad ng cash kapag na-deliver na ang package sa iyong pintuan.</li>
+          <li><strong>GCash:</strong> Mag-transfer sa aming official GCash account at ilagay ang iyong order reference number.</li>
+          <li><strong>Bank Transfer:</strong> Direct bank transfer o online banking payment.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Gaano katagal ang shipping?</summary>
+      <div class="faq-answer">
+        <ul>
+          <li><strong>Metro Manila:</strong> 3–5 business days</li>
+          <li><strong>Provincial:</strong> 5–7 business days</li>
+        </ul>
+        <p>Pinoproseso ang orders Lunes hanggang Sabado. Makakatanggap ka ng tracking updates kapag na-ship na ang item.</p>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Pwede ba mag-meetup?</summary>
+      <div class="faq-answer">
+        <p>Oo! Pwede kang pumili ng <strong>Meetup</strong> as fulfillment method at checkout. Libre ang meetup fee. Ang exact meetup location ay TBA (To Be Announced) at makikipag-coordinate kami sa iyo via text o Viber.</p>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Paano ko mache-check yung order ko?</summary>
+      <div class="faq-answer">
+        <p>Pumunta sa aming <a href="{% url 'orders:order_status_lookup' %}">Track Order</a> page. Ilagay lamang ang iyong <strong>Order Reference Number</strong> (hal. GD-A3F2B91C) at ang iyong <strong>Phone Number</strong> upang makita ang pinakabagong update sa iyong order.</p>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Pwede ba mag-cancel ng order?</summary>
+      <div class="faq-answer">
+        <p>Kung kailangang mag-cancel ng order, mag-message kaagad sa amin sa Facebook o tumawag bago pa maiproseso o maipadala ang package. Kapag na-dispatch na ang order sa courier, hindi na ito maaaring i-cancel.</p>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">Ano ang return/exchange policy?</summary>
+      <div class="faq-answer">
+        <p>Makipag-ugnayan sa amin sa loob ng <strong>3 days</strong> matapos matanggap ang order. Ang items ay dapat unworn, unwashed, at kumpleto ang original tags at packaging. Ang mga defective o maling item ay eligible for replacement.</p>
+      </div>
+    </details>
+
+    <details class="faq-item">
+      <summary class="faq-question">May size chart ba kayo?</summary>
+      <div class="faq-answer">
+        <p>Oo! Tingnan ang product page ng bawat item para sa kumpletong measurements at sizing details. Kung alanganin ka sa sukat, mag-message sa amin para matulungan ka sa tamang fit.</p>
+      </div>
+    </details>
+  </div>
+</section>
+{% endblock %}

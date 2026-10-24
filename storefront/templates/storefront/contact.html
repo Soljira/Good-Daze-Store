@@ -1,0 +1,58 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Contact Us – Good Daze{% endblock %}
+
+{% block content %}
+<section class="contact-section">
+  <h1 class="page-title">Contact Us</h1>
+  <p class="section-tagline">Got questions about an order, drop, or collaboration? Reach out to our team.</p>
+
+  <div class="contact-methods">
+    <div class="contact-item">
+      <h3 class="contact-item__label">Facebook</h3>
+      <p class="contact-item__value">
+        <a href="https://facebook.com/Gooddazeclothingco" target="_blank" rel="noopener noreferrer">Good Daze</a>
+      </p>
+      <span class="contact-item__hint">Send us a direct message for quick inquiries.</span>
+    </div>
+
+    <div class="contact-item">
+      <h3 class="contact-item__label">TikTok</h3>
+      <p class="contact-item__value">
+        <a href="https://tiktok.com/@gooddaze" target="_blank" rel="noopener noreferrer">@gooddaze</a>
+      </p>
+      <span class="contact-item__hint">Catch our latest lookbooks and drop teasers.</span>
+    </div>
+
+    <div class="contact-item">
+      <h3 class="contact-item__label">Email</h3>
+      <p class="contact-item__value">
+        <a href="mailto:gooddaze@email.com">gooddaze@email.com</a>
+      </p>
+      <span class="contact-item__hint">For formal inquiries and order concerns.</span>
+    </div>
+
+    <div class="contact-item">
+      <h3 class="contact-item__label">Phone / Viber</h3>
+      <p class="contact-item__value">
+        <a href="tel:+639171234567">+63 917 123 4567</a>
+      </p>
+      <span class="contact-item__hint">Available for call or Viber messaging.</span>
+    </div>
+  </div>
+
+  <div class="contact-info-panel">
+    <div class="contact-info-box">
+      <h4 class="contact-info-title">Business Hours</h4>
+      <p>Monday to Saturday: <strong>10:00 AM – 7:00 PM</strong></p>
+      <p>Closed on Sundays and major public holidays.</p>
+    </div>
+
+    <div class="contact-info-box">
+      <h4 class="contact-info-title">Response Time</h4>
+      <p>We typically respond within <strong>24 hours</strong> during operating hours.</p>
+    </div>
+  </div>
+</section>
+{% endblock %}
