@@ -1,0 +1,106 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}{{ order.reference_number }} – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Order {{ order.reference_number }}</h1>
+  {% include 'staffpanel/_nav.html' %}
+  <p class="panel-intro">
+    <a href="{% url 'staffpanel:order_list' %}">← All orders</a> ·
+    Placed {{ order.created_at|date:"M j, Y g:i A" }} ({{ order.created_at|naturaltime }}) ·
+    <span class="badge badge--{{ order.order_status }}">{{ order.get_order_status_display }}</span>
+    <span class="badge badge--{{ order.payment_status }}">Payment: {{ order.get_payment_status_display }}</span>
+  </p>
+
+  {% if actions %}
+  <section class="panel-card">
+    <h2 class="panel-heading">What do you want to do?</h2>
+    <div class="panel-actions panel-actions--tight">
+      {% for key, label, css, confirm in actions %}
+      <form method="post" action="{% url 'staffpanel:order_action' order.pk %}" {% if confirm %}onsubmit="return confirm('{{ confirm|escapejs }}');"{% endif %}>
+        {% csrf_token %}<input type="hidden" name="action" value="{{ key }}" />
+        <button type="submit" class="btn btn--{{ css }} btn--sm">{{ label }}</button>
+      </form>
+      {% endfor %}
+    </div>
+    <p class="panel-help">Only mark an order <strong>paid</strong> after checking your real GCash/bank history — never from a screenshot alone.</p>
+  </section>
+  {% endif %}
+
+  <div class="panel-two">
+    <section class="panel-card">
+      <h2 class="panel-heading">Customer</h2>
+      <p><strong>{{ order.customer_name }}</strong></p>
+      <p>{{ order.customer_phone }}{% if order.customer_email %}<br />{{ order.customer_email }}{% endif %}</p>
+      <p class="panel-help">{% if order.user %}Buyer account: {{ order.user.email|default:order.user.username }}{% else %}Guest order (no account){% endif %}</p>
+      <h3 class="panel-subheading">{{ order.get_fulfillment_method_display }}</h3>
+      {% if order.fulfillment_method == 'courier' %}
+        <p>{{ order.street_address }}{% if order.barangay %}, {{ order.barangay }}{% endif %}<br />{{ order.city }}{% if order.province %}, {{ order.province }}{% endif %} {{ order.zip_code }}</p>
+      {% else %}
+        <p>Meetup{% if order.meetup_details %}: {{ order.meetup_details|linebreaksbr }}{% else %} — details not set yet.{% endif %}</p>
+      {% endif %}
+      {% if order.courier_name or order.tracking_number %}<p class="panel-help">Courier: {{ order.courier_name|default:"—" }} · Tracking: {{ order.tracking_number|default:"—" }}</p>{% endif %}
+    </section>
+    <section class="panel-card">
+      <h2 class="panel-heading">Payment</h2>
+      <p>{{ order.get_payment_method_display }}</p>
+      <p>Customer's reference number: {% if order.payment_reference %}<strong>{{ order.payment_reference }}</strong>{% else %}<em>not submitted</em>{% endif %}</p>
+      <p>Subtotal ₱{{ order.get_items_subtotal|intcomma }} + shipping ₱{{ order.shipping_fee|intcomma }}</p>
+      <p class="panel-total">Total ₱{{ order.total_amount|intcomma }}</p>
+    </section>
+  </div>
+
+  <section class="panel-card">
+    <h2 class="panel-heading">Items</h2>
+    <div class="panel-table-wrap">
+      <table class="panel-table">
+        <thead><tr><th>Product</th><th>Size / color</th><th>SKU</th><th>Price</th><th>Qty</th><th>Line total</th></tr></thead>
+        <tbody>
+        {% for item in items %}
+          <tr>
+            <td>{{ item.product_name_snapshot }}</td>
+            <td>{{ item.size_snapshot }}{% if item.color_snapshot %} / {{ item.color_snapshot }}{% endif %}</td>
+            <td>{{ item.variant_sku_snapshot }}</td>
+            <td>₱{{ item.unit_price_snapshot|intcomma }}</td>
+            <td>{{ item.quantity }}</td>
+            <td>₱{{ item.line_total|intcomma }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  {% if can_change %}
+  <form method="post" class="panel-form" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="alert alert--error">{{ form.non_field_errors }}</div>{% endif %}
+    <section class="panel-card">
+      <h2 class="panel-heading">Shipping details &amp; notes</h2>
+      <div class="panel-row">
+        {% include 'staffpanel/_field.html' with field=form.courier_name %}
+        {% include 'staffpanel/_field.html' with field=form.tracking_number %}
+      </div>
+      {% include 'staffpanel/_field.html' with field=form.meetup_details %}
+      {% include 'staffpanel/_field.html' with field=form.admin_notes %}
+      <details class="panel-details">
+        <summary>Correct customer or address details</summary>
+        <div class="panel-row">
+          {% include 'staffpanel/_field.html' with field=form.customer_name %}
+          {% include 'staffpanel/_field.html' with field=form.customer_phone %}
+          {% include 'staffpanel/_field.html' with field=form.customer_email %}
+        </div>
+        {% include 'staffpanel/_field.html' with field=form.street_address %}
+        <div class="panel-row">
+          {% include 'staffpanel/_field.html' with field=form.barangay %}
+          {% include 'staffpanel/_field.html' with field=form.city %}
+          {% include 'staffpanel/_field.html' with field=form.province %}
+          {% include 'staffpanel/_field.html' with field=form.zip_code %}
+        </div>
+      </details>
+      <button type="submit" class="btn btn--primary">Save details</button>
+    </section>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

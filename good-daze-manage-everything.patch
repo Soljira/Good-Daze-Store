@@ -1,0 +1,1612 @@
+diff --git a/MEMORY.md b/MEMORY.md
+index 97df0c2..c61e191 100644
+--- a/MEMORY.md
++++ b/MEMORY.md
+@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
+ - Current phase: Phase 1 MVP — ready for production deployment and client testing
+ - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
+-- Blocked by: None (all 120 tests pass; `manage.py check --deploy` clean for production with proper env vars)
++- Blocked by: None (all 164 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+ 
+ ## Decisions
+ 
+@@ -32,6 +32,11 @@ Update this after major decisions, completed phases, or bugs that future agents
+ 
+ ## Known Issues / Gotchas
+ 
++- **All admin tasks live on the site under /manage/** (orders workflow, products, categories, customers, team). No page links to Django admin; /admin/ still exists for the developer. Order buttons are explicit per-order POSTs defined in `staffpanel/order_actions.py` (no bulk actions).
++- Team page + staff-account toggling is **superuser-only**; customers page uses `orders.view_order`/`change_order`. Never give the Store Staff group `auth.*` permissions (admin privilege escalation).
++- **Blank slugs:** `Product`/`Category.save()` generate a slug when empty (`catalog/slugs.py`); migration `catalog 0004` repaired legacy rows. Don't reintroduce `slug=''`.
++- `python manage.py create_test_buyer` makes/reset a demo customer (buyer@example.com / testbuyer123) — DEBUG only. Matches by email first so no duplicate emails.
++
+ - **Roles:** staff (`is_staff`, incl. superusers) can NOT shop — `accounts.roles.buyers_only` guards cart/checkout/My Account (redirects to /manage/) and `process_checkout` raises for staff. Buyers can't enter /manage/ (403).
+ - **/manage/ (`staffpanel` app)** = in-site product management (dashboard, product list, add/edit product + variants + photos in one form). Orders stay in Django admin. Permission-gated via `staff_required(perms)`.
+ - Photo uploads: `ValidatedImageField` checks extension, 5 MB cap and file signature BEFORE the Cloudinary upload (upload happens at model save inside the transaction). Tests mock `cloudinary.uploader.upload`.
+@@ -100,7 +105,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - [x] WhiteNoise for production static files
+ - [x] dj-database-url for PostgreSQL in production
+ - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
+-- [x] Full test coverage: 120 tests (accounts, cart, catalog, orders, storefront)
++- [x] Full test coverage: 164 tests (accounts, cart, catalog, orders, storefront)
+ - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
+ - [x] Sign Out in nav; staff sessions end on browser close
+ - [x] Product material/fit fields + display; category breadcrumb
+diff --git a/accounts/management/commands/create_test_buyer.py b/accounts/management/commands/create_test_buyer.py
+new file mode 100644
+index 0000000..78308bd
+--- /dev/null
++++ b/accounts/management/commands/create_test_buyer.py
+@@ -0,0 +1,44 @@
++from django.conf import settings
++from django.contrib.auth import get_user_model
++from django.core.management.base import BaseCommand, CommandError
++
++
++class Command(BaseCommand):
++    help = ('Create (or reset) a customer account for trying out the shop: log in, add to cart, check out. '
++            'Development/demo only — refuses to run when DEBUG is off unless --force is given.')
++
++    def add_arguments(self, parser):
++        parser.add_argument('--email', default='buyer@example.com')
++        parser.add_argument('--password', default='testbuyer123')
++        parser.add_argument('--force', action='store_true', help='Allow when DEBUG=False (not recommended).')
++
++    def handle(self, *args, **opts):
++        if not settings.DEBUG and not opts['force']:
++            raise CommandError('DEBUG is off, so this looks like the live site. '
++                               'Refusing to create a well-known test account there. Use --force if you really mean it.')
++        User = get_user_model()
++        email = opts['email'].strip().lower()
++        # Buyers sign in with their email, which is also stored as the username (same as the sign-up form).
++        # Match on email first: sign-in looks accounts up by email, so two accounts must never share one.
++        user = (User.objects.filter(email__iexact=email).first()
++                or User.objects.filter(username__iexact=email).first())
++        created = user is None
++        if created:
++            user = User(username=email, email=email)
++        if not created and (user.is_staff or user.is_superuser):
++            raise CommandError(f'{email} belongs to a staff account; pick a different --email for the test buyer.')
++        user.email = email
++        user.first_name, user.last_name = 'Test', 'Buyer'
++        user.is_active = True
++        user.set_password(opts['password'])
++        user.save()
++
++        profile = user.profile  # created by the signal on user creation
++        profile.phone = '09171234567'
++        profile.street_address, profile.barangay = '123 Sample Street', 'Barangay Uno'
++        profile.city, profile.province, profile.zip_code = 'Quezon City', 'Metro Manila', '1100'
++        profile.save()
++
++        self.stdout.write(self.style.SUCCESS(f'{"Created" if created else "Reset"} test buyer account.'))
++        self.stdout.write(f'  Sign in at /accounts/login/ with:\n    Email:    {email}\n    Password: {opts["password"]}')
++        self.stdout.write('  Delivery address and phone are pre-saved so checkout is pre-filled.')
+diff --git a/catalog/migrations/0004_fill_blank_slugs.py b/catalog/migrations/0004_fill_blank_slugs.py
+new file mode 100644
+index 0000000..94e155c
+--- /dev/null
++++ b/catalog/migrations/0004_fill_blank_slugs.py
+@@ -0,0 +1,21 @@
++from django.db import migrations
++from django.utils.text import slugify
++
++
++def fill_blank_slugs(apps, schema_editor):
++    """Rows created without a slug have no working shop URL; give them one."""
++    for model_name, fallback in (('Category', 'category'), ('Product', 'product')):
++        Model = apps.get_model('catalog', model_name)
++        for obj in Model.objects.filter(slug=''):
++            base = slugify(obj.name) or fallback
++            slug, n = base, 2
++            while Model.objects.filter(slug=slug).exclude(pk=obj.pk).exists():
++                slug = f'{base}-{n}'
++                n += 1
++            obj.slug = slug
++            obj.save(update_fields=['slug'])
++
++
++class Migration(migrations.Migration):
++    dependencies = [('catalog', '0003_product_fit_notes_product_material')]
++    operations = [migrations.RunPython(fill_blank_slugs, migrations.RunPython.noop)]
+diff --git a/catalog/models.py b/catalog/models.py
+index 071cdd2..e777651 100644
+--- a/catalog/models.py
++++ b/catalog/models.py
+@@ -1,5 +1,7 @@
+ from django.conf import settings
+ from django.db import models
++
++from .slugs import unique_slug
+ from cloudinary.models import CloudinaryField
+ 
+ 
+@@ -15,6 +17,11 @@ class Category(models.Model):
+     def __str__(self):
+         return self.name
+ 
++    def save(self, *args, **kwargs):
++        if not self.slug:
++            self.slug = unique_slug(Category, self.name, self.pk, fallback='category')
++        super().save(*args, **kwargs)
++
+ 
+ class Product(models.Model):
+     category = models.ForeignKey(
+@@ -44,6 +51,11 @@ class Product(models.Model):
+     def __str__(self):
+         return self.name
+ 
++    def save(self, *args, **kwargs):
++        if not self.slug:
++            self.slug = unique_slug(Product, self.name, self.pk, fallback='product')
++        super().save(*args, **kwargs)
++
+     @property
+     def primary_image(self):
+         """Return the first image by sort_order, or None."""
+diff --git a/catalog/slugs.py b/catalog/slugs.py
+new file mode 100644
+index 0000000..940a0a2
+--- /dev/null
++++ b/catalog/slugs.py
+@@ -0,0 +1,14 @@
++from django.utils.text import slugify
++
++
++def unique_slug(model, text, exclude_pk=None, fallback='item'):
++    """Return a slug for `text` that no other row of `model` is using (adds -2, -3, ... if needed)."""
++    base = slugify(text) or fallback
++    slug, n = base, 2
++    qs = model.objects.all()
++    if exclude_pk is not None:
++        qs = qs.exclude(pk=exclude_pk)
++    while qs.filter(slug=slug).exists():
++        slug = f'{base}-{n}'
++        n += 1
++    return slug
+diff --git a/docs/ADMIN-GUIDE.md b/docs/ADMIN-GUIDE.md
+index 1cc82be..80fa4f0 100644
+--- a/docs/ADMIN-GUIDE.md
++++ b/docs/ADMIN-GUIDE.md
+@@ -3,16 +3,18 @@
+ Admin address: **your-site-address/admin/**. Always click **Log out** (top right in admin) or **Sign Out**
+ (site menu) when you're done, especially on a shared device. Your admin login also ends when you close the browser.
+ 
+-## Your daily routine
+-1. **Admin → Orders.** New orders show *Pending*. Use the filters on the right (status, payment, fulfillment).
++## Your daily routine — everything is on the website
++Sign in and you land on **Manage Store** (menu: *Dashboard · Orders · Products · Categories · Customers · Team*).
++1. **Orders.** New orders show *Pending*. Use the search box, the status/payment/delivery filters and the date range to find one.
+ 2. **Check the payment yourself.**
+    - **GCash / bank transfer:** open your real GCash/bank transaction history and find the amount and the customer's
+-     reference number. **Never mark an order paid from a screenshot alone.**
++     reference number (shown on the order). **Never mark an order paid from a screenshot alone.**
+    - **COD:** leave as *Unpaid* until the cash is collected.
+-3. Open the order. Click **Mark as Paid** (only after step 2) and/or **Mark as Shipped**. Then fill in the
+-   **Courier** and **Tracking number** (or the **Meetup details**) and press **Save**. Customers see these on *Track Order*.
+-4. To cancel an order, set its **Order status** to *Cancelled* and Save (or use *Actions → Cancel selected orders*).
+-   Stock is returned automatically, once.
++3. Open the order and use the buttons: **Mark as Paid → Confirm order → Mark as Shipped → Mark as Completed**.
++   Only the buttons that make sense for that order's current state are shown. Fill in **Courier** and **Tracking number**
++   (or **Meetup details**) in *Shipping details & notes* and press **Save details** — customers see these on *Track Order*.
++4. **Cancel order** returns the items to stock automatically (once). If the customer already paid, use **Mark as Refunded**
++   after you've sent the money back.
+ 
+ ## Your account vs. customer accounts
+ Your login is a **staff account**: it runs the store but **cannot shop** (no cart or checkout). After you sign in
+@@ -27,14 +29,20 @@ you land on **Manage Store**. To try the shopping experience yourself, sign out
+ - The **Dashboard** shows pending orders, payments to verify, low-stock and sold-out variants.
+ - Untick **Show in the shop** to hide a product (e.g. an upcoming drop) without deleting it.
+ 
++## Categories, customers and your team
++- **Categories:** add, rename, or hide a category. A category with products can't be deleted — hide it instead.
++- **Customers:** see who has an account and their orders; **Disable** an account if needed.
++- **Team (owner only):** **Add staff account** makes a limited helper. If a staff account shows *No permissions*, press
++  **Grant store access**. Disable a helper when they leave.
++- **Delete a product** (bottom of its edit page) is permanent; to just hide it, untick *Show in the shop*. Past orders keep their own record.
++
+ ## What the customer gets
+ Order reference (e.g. `GD-A3F2B91C`) on screen, plus an email if they entered one. They track the order with
+ reference + phone number.
+ 
+-## Adding a helper (not a full admin)
+-Easiest: run `python manage.py create_store_owner --username NAME --email EMAIL` (it asks for a password).
+-Or: Admin → Users → Add user → tick **Staff status** → under *Groups* pick **Store Staff** → Save. Do **not** tick
+-*Superuser*. Store Staff can manage products and update orders, but cannot delete orders or manage users.
++## Accounts
++You (the owner) should be a **superuser** account; helpers are **Store staff** accounts created on the Team page
++(they can manage products, categories and orders but not delete orders or manage the team). Neither can shop.
+ 
+ ## If something looks wrong
+ Don't edit totals or delete orders. Note the order reference and contact your developer.
+diff --git a/staffpanel/account_views.py b/staffpanel/account_views.py
+new file mode 100644
+index 0000000..71b6224
+--- /dev/null
++++ b/staffpanel/account_views.py
+@@ -0,0 +1,92 @@
++from django.contrib import messages
++from django.contrib.auth import get_user_model
++from django.core.exceptions import PermissionDenied
++from django.core.paginator import Paginator
++from django.db.models import Count, Q
++from django.shortcuts import get_object_or_404, redirect, render
++from django.views.decorators.http import require_POST
++
++from .decorators import staff_required
++from .forms import TeamMemberForm
++
++User = get_user_model()
++
++
++def superuser_required(view):
++    """Team management is for the store owner (a superuser) only."""
++    from functools import wraps
++    from django.contrib.auth.views import redirect_to_login
++
++    @wraps(view)
++    def wrapper(request, *args, **kwargs):
++        if not request.user.is_authenticated:
++            return redirect_to_login(request.get_full_path())
++        if not (request.user.is_active and request.user.is_superuser):
++            raise PermissionDenied
++        return view(request, *args, **kwargs)
++    return wrapper
++
++
++@staff_required('orders.view_order')
++def customer_list(request):
++    q = request.GET.get('q', '').strip()
++    customers = (User.objects.filter(is_staff=False).select_related('profile')
++                 .annotate(order_count=Count('orders')).order_by('-date_joined'))
++    if q:
++        customers = customers.filter(Q(email__icontains=q) | Q(username__icontains=q)
++                                     | Q(first_name__icontains=q) | Q(last_name__icontains=q)
++                                     | Q(profile__phone__icontains=q))
++    page = Paginator(customers, 25).get_page(request.GET.get('page'))
++    return render(request, 'staffpanel/customer_list.html', {'page': page, 'q': q, 'panel_active': 'customers'})
++
++
++@superuser_required
++def team_list(request):
++    from django.conf import settings
++    members = list(User.objects.filter(is_staff=True).order_by('-is_superuser', 'username'))
++    with_access = set(User.objects.filter(groups__name=settings.STORE_STAFF_GROUP).values_list('pk', flat=True))
++    for m in members:
++        m.has_store_access = m.is_superuser or m.pk in with_access
++    return render(request, 'staffpanel/team_list.html', {'members': members, 'panel_active': 'team'})
++
++
++@superuser_required
++def team_add(request):
++    form = TeamMemberForm(request.POST or None)
++    if request.method == 'POST' and form.is_valid():
++        user = form.save()
++        messages.success(request, f'Staff account "{user.username}" created. They can sign in now and will land on Manage Store.')
++        return redirect('staffpanel:team_list')
++    return render(request, 'staffpanel/team_form.html', {'form': form, 'panel_active': 'team'})
++
++
++@require_POST
++@staff_required()
++def account_toggle_active(request, pk):
++    """Disable / re-enable an account. Staff accounts: owner only. Customer accounts: order managers."""
++    target = get_object_or_404(User, pk=pk)
++    if target.is_staff:
++        if not request.user.is_superuser:
++            raise PermissionDenied
++    elif not request.user.has_perm('orders.change_order'):
++        raise PermissionDenied
++    if target.pk == request.user.pk:
++        messages.error(request, "You can't disable your own account.")
++    elif target.is_superuser:
++        messages.error(request, "Owner (superuser) accounts can't be disabled here.")
++    else:
++        target.is_active = not target.is_active
++        target.save(update_fields=['is_active'])
++        messages.success(request, f'{target.email or target.username} was {"re-enabled" if target.is_active else "disabled"}.')
++    return redirect('staffpanel:team_list' if target.is_staff else 'staffpanel:customer_list')
++
++
++@require_POST
++@superuser_required
++def team_grant_access(request, pk):
++    """Give an existing staff account the limited Store Staff permissions (never superuser)."""
++    from accounts.staff_group import ensure_store_staff_group
++    target = get_object_or_404(User, pk=pk, is_staff=True, is_superuser=False)
++    target.groups.add(ensure_store_staff_group())
++    messages.success(request, f'{target.username} can now manage products, categories and orders.')
++    return redirect('staffpanel:team_list')
+diff --git a/staffpanel/category_views.py b/staffpanel/category_views.py
+new file mode 100644
+index 0000000..ffb84bf
+--- /dev/null
++++ b/staffpanel/category_views.py
+@@ -0,0 +1,50 @@
++from django.contrib import messages
++from django.db.models import Count
++from django.shortcuts import get_object_or_404, redirect, render
++from django.views.decorators.http import require_POST
++
++from catalog.models import Category
++
++from .decorators import staff_required
++from .forms import CategoryForm
++
++
++@staff_required('catalog.view_category')
++def category_list(request):
++    categories = Category.objects.annotate(product_count=Count('products')).order_by('name')
++    return render(request, 'staffpanel/category_list.html', {'categories': categories, 'panel_active': 'categories'})
++
++
++def _category_form(request, category):
++    form = CategoryForm(request.POST or None, instance=category)
++    if request.method == 'POST' and form.is_valid():
++        saved = form.save()
++        messages.success(request, f'Category "{saved.name}" saved.')
++        return redirect('staffpanel:category_list')
++    return render(request, 'staffpanel/category_form.html', {
++        'form': form, 'category': category, 'panel_active': 'categories',
++        'product_count': category.products.count() if category else 0})
++
++
++@staff_required('catalog.add_category')
++def category_create(request):
++    return _category_form(request, None)
++
++
++@staff_required('catalog.change_category')
++def category_edit(request, pk):
++    return _category_form(request, get_object_or_404(Category, pk=pk))
++
++
++@require_POST
++@staff_required('catalog.delete_category')
++def category_delete(request, pk):
++    category = get_object_or_404(Category, pk=pk)
++    if category.products.exists():
++        messages.error(request, f'"{category.name}" still has products. Move or hide them first '
++                                f'(tip: untick "Show this category in the shop" instead).')
++        return redirect('staffpanel:category_edit', pk=pk)
++    name = category.name
++    category.delete()
++    messages.success(request, f'Category "{name}" deleted.')
++    return redirect('staffpanel:category_list')
+diff --git a/staffpanel/forms.py b/staffpanel/forms.py
+index 69596f2..a7a27f1 100644
+--- a/staffpanel/forms.py
++++ b/staffpanel/forms.py
+@@ -3,7 +3,6 @@ from decimal import Decimal
+ from cloudinary.forms import CloudinaryFileField
+ from django import forms
+ from django.forms import inlineformset_factory
+-from django.utils.text import slugify
+ 
+ from catalog.models import Category, Product, ProductImage, ProductVariant
+ 
+@@ -62,14 +61,7 @@ class ProductForm(forms.ModelForm):
+         return price
+ 
+     def save(self, commit=True):
+-        product = super().save(commit=False)
+-        if not product.slug:
+-            base = slugify(product.name) or 'product'
+-            slug, n = base, 2
+-            while Product.objects.filter(slug=slug).exists():
+-                slug = f'{base}-{n}'
+-                n += 1
+-            product.slug = slug
++        product = super().save(commit=False)  # slug is generated by Product.save()
+         if commit:
+             product.save()
+         return product
+@@ -119,3 +111,76 @@ def variant_formset_class(extra):
+ 
+ def image_formset_class(extra):
+     return inlineformset_factory(Product, ProductImage, form=ImageForm, extra=extra, can_delete=True)
++
++
++# ---------------------------------------------------------------- orders / categories / team
++from django.contrib.auth import get_user_model
++from django.contrib.auth.models import Group
++from django.contrib.auth.password_validation import validate_password
++from django.conf import settings
++
++from orders.forms import validate_ph_phone
++from orders.models import Order
++
++
++class OrderDetailsForm(forms.ModelForm):
++    """What staff may edit on an order. Items, totals and references are deliberately not editable."""
++
++    class Meta:
++        model = Order
++        fields = ('courier_name', 'tracking_number', 'meetup_details', 'admin_notes',
++                  'customer_name', 'customer_phone', 'customer_email',
++                  'street_address', 'barangay', 'city', 'province', 'zip_code')
++        labels = {'admin_notes': 'Internal notes (customers never see these)'}
++        widgets = {'meetup_details': forms.Textarea(attrs={'rows': 3}),
++                   'admin_notes': forms.Textarea(attrs={'rows': 3})}
++
++    def clean_customer_phone(self):
++        return validate_ph_phone(self.cleaned_data.get('customer_phone'))
++
++
++class CategoryForm(forms.ModelForm):
++    class Meta:
++        model = Category
++        fields = ('name', 'is_active')
++        labels = {'is_active': 'Show this category in the shop'}
++
++
++class TeamMemberForm(forms.Form):
++    username = forms.CharField(max_length=150)
++    email = forms.EmailField()
++    password1 = forms.CharField(label='Password', widget=forms.PasswordInput)
++    password2 = forms.CharField(label='Confirm password', widget=forms.PasswordInput)
++
++    def clean_username(self):
++        username = self.cleaned_data['username'].strip()
++        if get_user_model().objects.filter(username__iexact=username).exists():
++            raise forms.ValidationError('That username is already taken.')
++        return username
++
++    def clean_email(self):
++        email = self.cleaned_data['email'].strip().lower()
++        if get_user_model().objects.filter(email__iexact=email).exists():
++            raise forms.ValidationError('An account with that email already exists.')
++        return email
++
++    def clean(self):
++        cleaned = super().clean()
++        p1, p2 = cleaned.get('password1'), cleaned.get('password2')
++        if p1 and p2 and p1 != p2:
++            self.add_error('password2', 'The two passwords do not match.')
++        elif p1:
++            try:
++                validate_password(p1)
++            except forms.ValidationError as exc:
++                self.add_error('password1', exc)
++        return cleaned
++
++    def save(self):
++        """Always a limited Store Staff account — never a superuser."""
++        from accounts.staff_group import ensure_store_staff_group
++        user = get_user_model().objects.create_user(
++            username=self.cleaned_data['username'], email=self.cleaned_data['email'],
++            password=self.cleaned_data['password1'], is_staff=True, is_superuser=False)
++        user.groups.add(ensure_store_staff_group())
++        return user
+diff --git a/staffpanel/order_actions.py b/staffpanel/order_actions.py
+new file mode 100644
+index 0000000..9a62f17
+--- /dev/null
++++ b/staffpanel/order_actions.py
+@@ -0,0 +1,67 @@
++"""
++The order workflow for the Manage Store screens.
++
++Each action is a single, explicit button on the order page (no bulk actions), and each has rules about
++when it is allowed so an order can't be pushed into a nonsensical state. Cancelling goes through
++Order.save(), which returns the stock exactly once.
++"""
++from orders.models import Order
++
++O, P = Order, Order
++
++OPEN_STATUSES = (O.ORDER_STATUS_PENDING, O.ORDER_STATUS_CONFIRMED, O.ORDER_STATUS_PROCESSING)
++UNSETTLED_PAYMENT = (O.PAYMENT_STATUS_UNPAID, O.PAYMENT_STATUS_AWAITING_VERIFICATION, O.PAYMENT_STATUS_FAILED)
++
++
++def _not_closed(o):
++    return o.order_status not in (O.ORDER_STATUS_CANCELLED, O.ORDER_STATUS_COMPLETED)
++
++
++# key: (button label, css modifier, confirm text or '', allowed(order), field, new value, success message)
++ACTIONS = {
++    'mark_paid': ('Mark as Paid', 'success',
++                  'Only continue if you have checked the actual GCash / bank / cash payment for this order.',
++                  lambda o: o.order_status != O.ORDER_STATUS_CANCELLED and o.payment_status in UNSETTLED_PAYMENT,
++                  'payment_status', O.PAYMENT_STATUS_PAID, 'marked as paid'),
++    'mark_failed': ('Payment failed', 'secondary', 'Mark this payment as failed?',
++                    lambda o: o.payment_status in (O.PAYMENT_STATUS_UNPAID, O.PAYMENT_STATUS_AWAITING_VERIFICATION),
++                    'payment_status', O.PAYMENT_STATUS_FAILED, 'payment marked as failed'),
++    'confirm': ('Confirm order', 'primary', '',
++                lambda o: o.order_status == O.ORDER_STATUS_PENDING,
++                'order_status', O.ORDER_STATUS_CONFIRMED, 'confirmed'),
++    'processing': ('Start processing', 'secondary', '',
++                   lambda o: o.order_status in (O.ORDER_STATUS_PENDING, O.ORDER_STATUS_CONFIRMED),
++                   'order_status', O.ORDER_STATUS_PROCESSING, 'set to processing'),
++    'ship': ('Mark as Shipped', 'info', '',
++             lambda o: o.order_status in OPEN_STATUSES,
++             'order_status', O.ORDER_STATUS_SHIPPED, 'marked as shipped'),
++    'complete': ('Mark as Completed', 'success', '',
++                 lambda o: _not_closed(o) and o.order_status != O.ORDER_STATUS_PENDING,
++                 'order_status', O.ORDER_STATUS_COMPLETED, 'marked as completed'),
++    'cancel': ('Cancel order', 'danger',
++               'Cancel this order? The items go back into stock. This cannot be undone.',
++               _not_closed, 'order_status', O.ORDER_STATUS_CANCELLED, 'cancelled and the stock was returned'),
++    'refund': ('Mark as Refunded', 'danger',
++               'Only continue once the money has actually been sent back to the customer.',
++               lambda o: o.payment_status == O.PAYMENT_STATUS_PAID,
++               'payment_status', O.PAYMENT_STATUS_REFUNDED, 'marked as refunded'),
++}
++
++
++def available_actions(order):
++    """Buttons to show for this order right now: [(key, label, css, confirm_text)]."""
++    return [(key, label, css, confirm) for key, (label, css, confirm, allowed, *_rest) in ACTIONS.items()
++            if allowed(order)]
++
++
++def apply_action(order, key):
++    """Run one action. Returns (ok, message). Never changes anything if the action isn't allowed."""
++    spec = ACTIONS.get(key)
++    if spec is None:
++        return False, 'Unknown action.'
++    label, _css, _confirm, allowed, field, value, done = spec
++    if not allowed(order):
++        return False, f'{order.reference_number}: "{label}" is not available for this order right now.'
++    setattr(order, field, value)
++    order.save(update_fields=[field, 'updated_at'])
++    return True, f'{order.reference_number} {done}.'
+diff --git a/staffpanel/order_views.py b/staffpanel/order_views.py
+new file mode 100644
+index 0000000..9678c66
+--- /dev/null
++++ b/staffpanel/order_views.py
+@@ -0,0 +1,83 @@
++from django.contrib import messages
++from django.core.paginator import Paginator
++from django.db.models import Q
++from django.shortcuts import get_object_or_404, redirect, render
++from django.utils.dateparse import parse_date
++from django.views.decorators.http import require_POST
++
++from orders.models import Order
++
++from .decorators import staff_required
++from .forms import OrderDetailsForm
++from .order_actions import apply_action, available_actions
++
++FILTERS = {
++    'status': ('order_status', Order.ORDER_STATUS_CHOICES),
++    'payment': ('payment_status', Order.PAYMENT_STATUS_CHOICES),
++    'fulfillment': ('fulfillment_method', Order.FULFILLMENT_CHOICES),
++    'method': ('payment_method', Order.PAYMENT_METHOD_CHOICES),
++}
++
++
++@staff_required('orders.view_order')
++def order_list(request):
++    orders = Order.objects.select_related('user').order_by('-created_at')
++    params = request.GET
++    q = params.get('q', '').strip()
++    if q:
++        orders = orders.filter(
++            Q(reference_number__icontains=q) | Q(customer_name__icontains=q)
++            | Q(customer_phone__icontains=q) | Q(customer_email__icontains=q))
++    selected = {}
++    for name, (field, choices) in FILTERS.items():
++        value = params.get(name, '')
++        if value in dict(choices):  # ignore anything that isn't a real choice
++            orders = orders.filter(**{field: value})
++            selected[name] = value
++    date_from, date_to = parse_date(params.get('from', '') or ''), parse_date(params.get('to', '') or '')
++    if date_from:
++        orders = orders.filter(created_at__date__gte=date_from)
++    if date_to:
++        orders = orders.filter(created_at__date__lte=date_to)
++
++    page = Paginator(orders, 25).get_page(params.get('page'))
++    keep = params.copy()
++    keep.pop('page', None)
++    return render(request, 'staffpanel/order_list.html', {
++        'page': page, 'q': q, 'selected': selected, 'querystring': keep.urlencode(),
++        'from': params.get('from', ''), 'to': params.get('to', ''),
++        'status_choices': Order.ORDER_STATUS_CHOICES, 'payment_choices': Order.PAYMENT_STATUS_CHOICES,
++        'fulfillment_choices': Order.FULFILLMENT_CHOICES, 'method_choices': Order.PAYMENT_METHOD_CHOICES,
++        'panel_active': 'orders',
++    })
++
++
++@staff_required('orders.view_order')
++def order_detail(request, pk):
++    order = get_object_or_404(Order.objects.select_related('user'), pk=pk)
++    can_change = request.user.has_perm('orders.change_order')
++    if request.method == 'POST':
++        if not can_change:
++            from django.core.exceptions import PermissionDenied
++            raise PermissionDenied
++        form = OrderDetailsForm(request.POST, instance=order)
++        if form.is_valid():
++            form.save()
++            messages.success(request, f'{order.reference_number} details saved.')
++            return redirect('staffpanel:order_detail', pk=order.pk)
++        messages.error(request, 'Please fix the highlighted problems. Nothing was saved.')
++    else:
++        form = OrderDetailsForm(instance=order)
++    return render(request, 'staffpanel/order_detail.html', {
++        'order': order, 'items': order.items.all(), 'form': form, 'can_change': can_change,
++        'actions': available_actions(order) if can_change else [], 'panel_active': 'orders',
++    })
++
++
++@require_POST
++@staff_required('orders.change_order')
++def order_action(request, pk):
++    order = get_object_or_404(Order, pk=pk)
++    ok, message = apply_action(order, request.POST.get('action', ''))
++    (messages.success if ok else messages.error)(request, message)
++    return redirect('staffpanel:order_detail', pk=order.pk)
+diff --git a/staffpanel/templates/staffpanel/_nav.html b/staffpanel/templates/staffpanel/_nav.html
+index f31a399..4d6f686 100644
+--- a/staffpanel/templates/staffpanel/_nav.html
++++ b/staffpanel/templates/staffpanel/_nav.html
+@@ -1,7 +1,9 @@
+ <nav class="panel-nav" aria-label="Store management">
+   <a href="{% url 'staffpanel:dashboard' %}" class="panel-nav__link {% if panel_active == 'dashboard' %}panel-nav__link--active{% endif %}">Dashboard</a>
++  {% if perms.orders.view_order %}<a href="{% url 'staffpanel:order_list' %}" class="panel-nav__link {% if panel_active == 'orders' %}panel-nav__link--active{% endif %}">Orders</a>{% endif %}
+   {% if perms.catalog.view_product %}<a href="{% url 'staffpanel:product_list' %}" class="panel-nav__link {% if panel_active == 'products' %}panel-nav__link--active{% endif %}">Products</a>{% endif %}
++  {% if perms.catalog.view_category %}<a href="{% url 'staffpanel:category_list' %}" class="panel-nav__link {% if panel_active == 'categories' %}panel-nav__link--active{% endif %}">Categories</a>{% endif %}
++  {% if perms.orders.view_order %}<a href="{% url 'staffpanel:customer_list' %}" class="panel-nav__link {% if panel_active == 'customers' %}panel-nav__link--active{% endif %}">Customers</a>{% endif %}
++  {% if user.is_superuser %}<a href="{% url 'staffpanel:team_list' %}" class="panel-nav__link {% if panel_active == 'team' %}panel-nav__link--active{% endif %}">Team</a>{% endif %}
+   {% if perms.catalog.add_product %}<a href="{% url 'staffpanel:product_create' %}" class="panel-nav__link {% if panel_active == 'new' %}panel-nav__link--active{% endif %}">+ Add product</a>{% endif %}
+-  {% if perms.orders.view_order %}<a href="{% url 'admin:orders_order_changelist' %}" class="panel-nav__link">Orders ↗</a>{% endif %}
+-  <a href="{% url 'admin:index' %}" class="panel-nav__link">Advanced settings ↗</a>
+ </nav>
+diff --git a/staffpanel/templates/staffpanel/category_form.html b/staffpanel/templates/staffpanel/category_form.html
+new file mode 100644
+index 0000000..141ab8d
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/category_form.html
+@@ -0,0 +1,24 @@
++{% extends 'base.html' %}
++{% block title %}{% if category %}Edit category{% else %}Add category{% endif %} – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">{% if category %}Edit category{% else %}Add category{% endif %}</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <form method="post" class="panel-form panel-card" novalidate>
++    {% csrf_token %}
++    {% include 'staffpanel/_field.html' with field=form.name %}
++    <div class="form-group panel-check"><label><input type="checkbox" name="{{ form.is_active.html_name }}" {% if form.is_active.value %}checked{% endif %} /> {{ form.is_active.label }}</label></div>
++    <div class="panel-actions panel-actions--tight">
++      <button type="submit" class="btn btn--primary">Save</button>
++      <a href="{% url 'staffpanel:category_list' %}" class="btn btn--secondary">Cancel</a>
++    </div>
++  </form>
++  {% if category and perms.catalog.delete_category %}
++  <form method="post" action="{% url 'staffpanel:category_delete' category.pk %}" class="panel-danger" onsubmit="return confirm('Delete this category?');">
++    {% csrf_token %}
++    {% if product_count %}<p class="panel-help">This category has {{ product_count }} product{{ product_count|pluralize }}, so it can't be deleted. Untick “Show this category in the shop” to hide it instead.</p>
++    {% else %}<button type="submit" class="btn btn--danger btn--sm">Delete category</button>{% endif %}
++  </form>
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/category_list.html b/staffpanel/templates/staffpanel/category_list.html
+new file mode 100644
+index 0000000..35f5256
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/category_list.html
+@@ -0,0 +1,19 @@
++{% extends 'base.html' %}
++{% block title %}Categories – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Categories</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <div class="panel-search">{% if perms.catalog.add_category %}<a href="{% url 'staffpanel:category_create' %}" class="btn btn--primary btn--sm">+ Add category</a>{% endif %}</div>
++  {% if categories %}
++  <div class="panel-table-wrap"><table class="panel-table">
++    <thead><tr><th>Name</th><th>Products</th><th>Status</th><th></th></tr></thead>
++    <tbody>{% for c in categories %}
++      <tr><td>{{ c.name }}</td><td>{{ c.product_count }}</td>
++        <td>{% if c.is_active %}<span class="badge badge--ok">In shop</span>{% else %}<span class="badge badge--muted">Hidden</span>{% endif %}</td>
++        <td class="panel-table__actions">{% if perms.catalog.change_category %}<a href="{% url 'staffpanel:category_edit' c.pk %}">Edit</a>{% endif %}</td></tr>
++    {% endfor %}</tbody>
++  </table></div>
++  {% else %}<p class="panel-intro">No categories yet. Add one before adding products.</p>{% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/customer_list.html b/staffpanel/templates/staffpanel/customer_list.html
+new file mode 100644
+index 0000000..6132779
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/customer_list.html
+@@ -0,0 +1,32 @@
++{% extends 'base.html' %}
++{% block title %}Customers – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Customers</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <form method="get" class="panel-search">
++    <input type="search" name="q" value="{{ q }}" placeholder="Search by email, name or phone" aria-label="Search customers" class="form-input" />
++    <button type="submit" class="btn btn--secondary btn--sm">Search</button>
++  </form>
++  {% if page.object_list %}
++  <div class="panel-table-wrap"><table class="panel-table">
++    <thead><tr><th>Customer</th><th>Phone</th><th>Orders</th><th>Joined</th><th>Account</th><th></th></tr></thead>
++    <tbody>{% for c in page.object_list %}
++      <tr>
++        <td>{{ c.email|default:c.username }}{% if c.get_full_name %}<br /><small class="panel-help">{{ c.get_full_name }}</small>{% endif %}</td>
++        <td>{{ c.profile.phone|default:"—" }}</td>
++        <td>{% if c.order_count %}<a href="{% url 'staffpanel:order_list' %}?q={{ c.email|urlencode }}">{{ c.order_count }}</a>{% else %}0{% endif %}</td>
++        <td>{{ c.date_joined|date:"M j, Y" }}</td>
++        <td>{% if c.is_active %}<span class="badge badge--ok">Active</span>{% else %}<span class="badge badge--muted">Disabled</span>{% endif %}</td>
++        <td>{% if perms.orders.change_order %}
++          <form method="post" action="{% url 'staffpanel:account_toggle_active' c.pk %}" onsubmit="return confirm('{% if c.is_active %}Disable{% else %}Re-enable{% endif %} this customer account?');">{% csrf_token %}
++            <button type="submit" class="btn btn--secondary btn--sm">{% if c.is_active %}Disable{% else %}Re-enable{% endif %}</button></form>{% endif %}</td>
++      </tr>{% endfor %}</tbody>
++  </table></div>
++  {% if page.has_other_pages %}<div class="panel-pager">
++    {% if page.has_previous %}<a class="btn btn--secondary btn--sm" href="?{% if q %}q={{ q|urlencode }}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
++    <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
++    {% if page.has_next %}<a class="btn btn--secondary btn--sm" href="?{% if q %}q={{ q|urlencode }}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}</div>{% endif %}
++  {% else %}<p class="panel-intro">No customers found.</p>{% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/dashboard.html b/staffpanel/templates/staffpanel/dashboard.html
+index 73343f4..35571bc 100644
+--- a/staffpanel/templates/staffpanel/dashboard.html
++++ b/staffpanel/templates/staffpanel/dashboard.html
+@@ -8,10 +8,10 @@
+   {% include 'staffpanel/_nav.html' with panel_active='dashboard' %}
+ 
+   <div class="panel-stats">
+-    <a class="stat-card" href="{% if perms.orders.view_order %}{% url 'admin:orders_order_changelist' %}?order_status__exact=pending{% else %}#{% endif %}">
++    <a class="stat-card" href="{% if perms.orders.view_order %}{% url 'staffpanel:order_list' %}?status=pending{% else %}#{% endif %}">
+       <span class="stat-card__num">{{ pending_orders }}</span><span class="stat-card__label">Pending orders</span>
+     </a>
+-    <a class="stat-card {% if awaiting_payment %}stat-card--alert{% endif %}" href="{% if perms.orders.view_order %}{% url 'admin:orders_order_changelist' %}?payment_status__exact=awaiting_verification{% else %}#{% endif %}">
++    <a class="stat-card {% if awaiting_payment %}stat-card--alert{% endif %}" href="{% if perms.orders.view_order %}{% url 'staffpanel:order_list' %}?payment=awaiting_verification{% else %}#{% endif %}">
+       <span class="stat-card__num">{{ awaiting_payment }}</span><span class="stat-card__label">Payments to verify</span>
+     </a>
+     <a class="stat-card {% if low_stock %}stat-card--warn{% endif %}" href="{% url 'staffpanel:product_list' %}">
+@@ -33,7 +33,7 @@
+       <tbody>
+       {% for order in recent_orders %}
+         <tr>
+-          <td><a href="{% url 'admin:orders_order_change' order.pk %}">{{ order.reference_number }}</a></td>
++          <td><a href="{% url 'staffpanel:order_detail' order.pk %}">{{ order.reference_number }}</a></td>
+           <td>{{ order.customer_name }}</td>
+           <td>₱{{ order.total_amount|intcomma }}</td>
+           <td>{{ order.get_payment_status_display }}</td>
+@@ -44,7 +44,7 @@
+       </tbody>
+     </table>
+   </div>
+-  <p><a href="{% url 'admin:orders_order_changelist' %}">All orders →</a> (open an order to verify payment and mark it paid or shipped)</p>
++  <p><a href="{% url 'staffpanel:order_list' %}">All orders →</a> (open an order to verify payment and mark it paid or shipped)</p>
+   {% else %}
+   <p class="panel-intro">No orders yet.</p>
+   {% endif %}
+diff --git a/staffpanel/templates/staffpanel/order_detail.html b/staffpanel/templates/staffpanel/order_detail.html
+new file mode 100644
+index 0000000..1cab660
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/order_detail.html
+@@ -0,0 +1,106 @@
++{% extends 'base.html' %}
++{% load humanize %}
++{% block title %}{{ order.reference_number }} – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Order {{ order.reference_number }}</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <p class="panel-intro">
++    <a href="{% url 'staffpanel:order_list' %}">← All orders</a> ·
++    Placed {{ order.created_at|date:"M j, Y g:i A" }} ({{ order.created_at|naturaltime }}) ·
++    <span class="badge badge--{{ order.order_status }}">{{ order.get_order_status_display }}</span>
++    <span class="badge badge--{{ order.payment_status }}">Payment: {{ order.get_payment_status_display }}</span>
++  </p>
++
++  {% if actions %}
++  <section class="panel-card">
++    <h2 class="panel-heading">What do you want to do?</h2>
++    <div class="panel-actions panel-actions--tight">
++      {% for key, label, css, confirm in actions %}
++      <form method="post" action="{% url 'staffpanel:order_action' order.pk %}" {% if confirm %}onsubmit="return confirm('{{ confirm|escapejs }}');"{% endif %}>
++        {% csrf_token %}<input type="hidden" name="action" value="{{ key }}" />
++        <button type="submit" class="btn btn--{{ css }} btn--sm">{{ label }}</button>
++      </form>
++      {% endfor %}
++    </div>
++    <p class="panel-help">Only mark an order <strong>paid</strong> after checking your real GCash/bank history — never from a screenshot alone.</p>
++  </section>
++  {% endif %}
++
++  <div class="panel-two">
++    <section class="panel-card">
++      <h2 class="panel-heading">Customer</h2>
++      <p><strong>{{ order.customer_name }}</strong></p>
++      <p>{{ order.customer_phone }}{% if order.customer_email %}<br />{{ order.customer_email }}{% endif %}</p>
++      <p class="panel-help">{% if order.user %}Buyer account: {{ order.user.email|default:order.user.username }}{% else %}Guest order (no account){% endif %}</p>
++      <h3 class="panel-subheading">{{ order.get_fulfillment_method_display }}</h3>
++      {% if order.fulfillment_method == 'courier' %}
++        <p>{{ order.street_address }}{% if order.barangay %}, {{ order.barangay }}{% endif %}<br />{{ order.city }}{% if order.province %}, {{ order.province }}{% endif %} {{ order.zip_code }}</p>
++      {% else %}
++        <p>Meetup{% if order.meetup_details %}: {{ order.meetup_details|linebreaksbr }}{% else %} — details not set yet.{% endif %}</p>
++      {% endif %}
++      {% if order.courier_name or order.tracking_number %}<p class="panel-help">Courier: {{ order.courier_name|default:"—" }} · Tracking: {{ order.tracking_number|default:"—" }}</p>{% endif %}
++    </section>
++    <section class="panel-card">
++      <h2 class="panel-heading">Payment</h2>
++      <p>{{ order.get_payment_method_display }}</p>
++      <p>Customer's reference number: {% if order.payment_reference %}<strong>{{ order.payment_reference }}</strong>{% else %}<em>not submitted</em>{% endif %}</p>
++      <p>Subtotal ₱{{ order.get_items_subtotal|intcomma }} + shipping ₱{{ order.shipping_fee|intcomma }}</p>
++      <p class="panel-total">Total ₱{{ order.total_amount|intcomma }}</p>
++    </section>
++  </div>
++
++  <section class="panel-card">
++    <h2 class="panel-heading">Items</h2>
++    <div class="panel-table-wrap">
++      <table class="panel-table">
++        <thead><tr><th>Product</th><th>Size / color</th><th>SKU</th><th>Price</th><th>Qty</th><th>Line total</th></tr></thead>
++        <tbody>
++        {% for item in items %}
++          <tr>
++            <td>{{ item.product_name_snapshot }}</td>
++            <td>{{ item.size_snapshot }}{% if item.color_snapshot %} / {{ item.color_snapshot }}{% endif %}</td>
++            <td>{{ item.variant_sku_snapshot }}</td>
++            <td>₱{{ item.unit_price_snapshot|intcomma }}</td>
++            <td>{{ item.quantity }}</td>
++            <td>₱{{ item.line_total|intcomma }}</td>
++          </tr>
++        {% endfor %}
++        </tbody>
++      </table>
++    </div>
++  </section>
++
++  {% if can_change %}
++  <form method="post" class="panel-form" novalidate>
++    {% csrf_token %}
++    {% if form.non_field_errors %}<div class="alert alert--error">{{ form.non_field_errors }}</div>{% endif %}
++    <section class="panel-card">
++      <h2 class="panel-heading">Shipping details &amp; notes</h2>
++      <div class="panel-row">
++        {% include 'staffpanel/_field.html' with field=form.courier_name %}
++        {% include 'staffpanel/_field.html' with field=form.tracking_number %}
++      </div>
++      {% include 'staffpanel/_field.html' with field=form.meetup_details %}
++      {% include 'staffpanel/_field.html' with field=form.admin_notes %}
++      <details class="panel-details">
++        <summary>Correct customer or address details</summary>
++        <div class="panel-row">
++          {% include 'staffpanel/_field.html' with field=form.customer_name %}
++          {% include 'staffpanel/_field.html' with field=form.customer_phone %}
++          {% include 'staffpanel/_field.html' with field=form.customer_email %}
++        </div>
++        {% include 'staffpanel/_field.html' with field=form.street_address %}
++        <div class="panel-row">
++          {% include 'staffpanel/_field.html' with field=form.barangay %}
++          {% include 'staffpanel/_field.html' with field=form.city %}
++          {% include 'staffpanel/_field.html' with field=form.province %}
++          {% include 'staffpanel/_field.html' with field=form.zip_code %}
++        </div>
++      </details>
++      <button type="submit" class="btn btn--primary">Save details</button>
++    </section>
++  </form>
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/order_list.html b/staffpanel/templates/staffpanel/order_list.html
+new file mode 100644
+index 0000000..c41cede
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/order_list.html
+@@ -0,0 +1,52 @@
++{% extends 'base.html' %}
++{% load humanize %}
++{% block title %}Orders – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Orders</h1>
++  {% include 'staffpanel/_nav.html' %}
++
++  <form method="get" class="panel-filters">
++    <input type="search" name="q" value="{{ q }}" placeholder="Reference, name, phone or email" aria-label="Search orders" class="form-input" />
++    <select name="status" aria-label="Order status"><option value="">Any status</option>{% for v, l in status_choices %}<option value="{{ v }}" {% if selected.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
++    <select name="payment" aria-label="Payment status"><option value="">Any payment</option>{% for v, l in payment_choices %}<option value="{{ v }}" {% if selected.payment == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
++    <select name="fulfillment" aria-label="Fulfillment"><option value="">Courier or meetup</option>{% for v, l in fulfillment_choices %}<option value="{{ v }}" {% if selected.fulfillment == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
++    <select name="method" aria-label="Payment method"><option value="">Any payment method</option>{% for v, l in method_choices %}<option value="{{ v }}" {% if selected.method == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
++    <label class="panel-date">From <input type="date" name="from" value="{{ from }}" /></label>
++    <label class="panel-date">To <input type="date" name="to" value="{{ to }}" /></label>
++    <button type="submit" class="btn btn--secondary btn--sm">Filter</button>
++    <a href="{% url 'staffpanel:order_list' %}" class="btn btn--secondary btn--sm">Clear</a>
++  </form>
++
++  {% if page.object_list %}
++  <div class="panel-table-wrap">
++    <table class="panel-table">
++      <thead><tr><th>Reference</th><th>Placed</th><th>Customer</th><th>Total</th><th>Payment</th><th>Status</th><th>Delivery</th></tr></thead>
++      <tbody>
++      {% for o in page.object_list %}
++        <tr>
++          <td><a href="{% url 'staffpanel:order_detail' o.pk %}"><strong>{{ o.reference_number }}</strong></a></td>
++          <td>{{ o.created_at|date:"M j, g:i A" }}</td>
++          <td>{{ o.customer_name }}<br /><small class="panel-help">{{ o.customer_phone }}</small></td>
++          <td>₱{{ o.total_amount|intcomma }}<br /><small class="panel-help">{{ o.get_payment_method_display }}</small></td>
++          <td><span class="badge badge--{{ o.payment_status }}">{{ o.get_payment_status_display }}</span></td>
++          <td><span class="badge badge--{{ o.order_status }}">{{ o.get_order_status_display }}</span></td>
++          <td>{{ o.get_fulfillment_method_display }}</td>
++        </tr>
++      {% endfor %}
++      </tbody>
++    </table>
++  </div>
++  <p class="panel-help">{{ page.paginator.count }} order{{ page.paginator.count|pluralize }}</p>
++  {% if page.has_other_pages %}
++  <div class="panel-pager">
++    {% if page.has_previous %}<a class="btn btn--secondary btn--sm" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
++    <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
++    {% if page.has_next %}<a class="btn btn--secondary btn--sm" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}
++  </div>
++  {% endif %}
++  {% else %}
++  <p class="panel-intro">No orders match.</p>
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/product_form.html b/staffpanel/templates/staffpanel/product_form.html
+index 2c0ee3c..88c5658 100644
+--- a/staffpanel/templates/staffpanel/product_form.html
++++ b/staffpanel/templates/staffpanel/product_form.html
+@@ -72,8 +72,14 @@
+     <div class="panel-actions">
+       <button type="submit" class="btn btn--primary">{% if creating %}Create product{% else %}Save changes{% endif %}</button>
+       <a href="{% url 'staffpanel:product_list' %}" class="btn btn--secondary">Cancel</a>
+-      {% if product and product.is_published %}<a href="{% url 'catalog:product_detail' product.slug %}" class="btn btn--secondary">View in shop</a>{% endif %}
++      {% if product and product.is_published and product.slug %}<a href="{% url 'catalog:product_detail' product.slug %}" class="btn btn--secondary">View in shop</a>{% endif %}
+     </div>
+   </form>
++  {% if product and perms.catalog.delete_product %}
++  <form method="post" action="{% url 'staffpanel:product_delete' product.pk %}" class="panel-danger" onsubmit="return confirm('Permanently delete this product, its sizes and photos? Past orders keep their own record. To just hide it, untick Show in the shop instead.');">
++    {% csrf_token %}<button type="submit" class="btn btn--danger btn--sm">Delete product</button>
++    <small class="panel-help">Permanent. To hide a product instead, untick “Show in the shop” above.</small>
++  </form>
++  {% endif %}
+ </div>
+ {% endblock %}
+diff --git a/staffpanel/templates/staffpanel/product_list.html b/staffpanel/templates/staffpanel/product_list.html
+index 8680793..158076b 100644
+--- a/staffpanel/templates/staffpanel/product_list.html
++++ b/staffpanel/templates/staffpanel/product_list.html
+@@ -27,7 +27,7 @@
+           <td>{% if p.is_published %}<span class="badge badge--ok">In shop</span>{% else %}<span class="badge badge--muted">Hidden</span>{% endif %}</td>
+           <td class="panel-table__actions">
+             {% if perms.catalog.change_product %}<a href="{% url 'staffpanel:product_edit' p.pk %}">Edit</a>{% endif %}
+-            {% if p.is_published %}<a href="{% url 'catalog:product_detail' p.slug %}">View</a>{% endif %}
++            {% if p.is_published and p.slug %}<a href="{% url 'catalog:product_detail' p.slug %}">View</a>{% endif %}
+           </td>
+         </tr>
+       {% endfor %}
+diff --git a/staffpanel/templates/staffpanel/team_form.html b/staffpanel/templates/staffpanel/team_form.html
+new file mode 100644
+index 0000000..d270e62
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/team_form.html
+@@ -0,0 +1,17 @@
++{% extends 'base.html' %}
++{% block title %}Add staff account – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Add staff account</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <p class="panel-intro">Creates a limited <strong>Store Staff</strong> account: can manage products, categories and orders, but can't shop, delete orders or manage the team.</p>
++  <form method="post" class="panel-form panel-card" novalidate>
++    {% csrf_token %}
++    {% include 'staffpanel/_field.html' with field=form.username %}
++    {% include 'staffpanel/_field.html' with field=form.email %}
++    {% include 'staffpanel/_field.html' with field=form.password1 %}
++    {% include 'staffpanel/_field.html' with field=form.password2 %}
++    <div class="panel-actions panel-actions--tight"><button type="submit" class="btn btn--primary">Create account</button><a href="{% url 'staffpanel:team_list' %}" class="btn btn--secondary">Cancel</a></div>
++  </form>
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/team_list.html b/staffpanel/templates/staffpanel/team_list.html
+new file mode 100644
+index 0000000..5313fde
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/team_list.html
+@@ -0,0 +1,23 @@
++{% extends 'base.html' %}
++{% block title %}Team – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Team</h1>
++  {% include 'staffpanel/_nav.html' %}
++  <p class="panel-intro">Staff accounts run the store (products, orders) but can't shop. <strong>Owner</strong> accounts can also manage this team page.</p>
++  <div class="panel-search"><a href="{% url 'staffpanel:team_add' %}" class="btn btn--primary btn--sm">+ Add staff account</a></div>
++  <div class="panel-table-wrap"><table class="panel-table">
++    <thead><tr><th>Account</th><th>Role</th><th>Status</th><th></th></tr></thead>
++    <tbody>{% for m in members %}
++      <tr>
++        <td>{{ m.username }}{% if m.email %}<br /><small class="panel-help">{{ m.email }}</small>{% endif %}</td>
++        <td>{% if m.is_superuser %}Owner{% elif m.has_store_access %}Store staff{% else %}<span class="badge badge--failed">No permissions</span>
++          <form method="post" action="{% url 'staffpanel:team_grant_access' m.pk %}">{% csrf_token %}<button type="submit" class="btn btn--primary btn--sm">Grant store access</button></form>{% endif %}</td>
++        <td>{% if m.is_active %}<span class="badge badge--ok">Active</span>{% else %}<span class="badge badge--muted">Disabled</span>{% endif %}</td>
++        <td>{% if not m.is_superuser and m.pk != request.user.pk %}
++          <form method="post" action="{% url 'staffpanel:account_toggle_active' m.pk %}" onsubmit="return confirm('{% if m.is_active %}Disable{% else %}Re-enable{% endif %} this staff account?');">{% csrf_token %}
++            <button type="submit" class="btn btn--secondary btn--sm">{% if m.is_active %}Disable{% else %}Re-enable{% endif %}</button></form>{% endif %}</td>
++      </tr>{% endfor %}</tbody>
++  </table></div>
++</div>
++{% endblock %}
+diff --git a/staffpanel/tests_site_admin.py b/staffpanel/tests_site_admin.py
+new file mode 100644
+index 0000000..d2a65be
+--- /dev/null
++++ b/staffpanel/tests_site_admin.py
+@@ -0,0 +1,471 @@
++"""Everything that used to need Django admin, now on the website itself."""
++import importlib
++from datetime import timedelta
++from decimal import Decimal
++from io import StringIO
++
++from django.apps import apps as global_apps
++from django.contrib.auth.models import Group, User
++from django.core.management import call_command
++from django.core.management.base import CommandError
++from django.test import TestCase, override_settings
++from django.urls import reverse
++from django.utils import timezone
++
++from catalog.models import Category, Product, ProductVariant
++from orders.models import Order, OrderItem
++
++
++class SiteAdminBase(TestCase):
++    def setUp(self):
++        self.cat = Category.objects.create(name='Tees', slug='tees')
++        self.product = Product.objects.create(category=self.cat, name='Logo Tee', slug='logo-tee',
++                                              base_price=Decimal('599'), is_published=True)
++        self.variant = ProductVariant.objects.create(product=self.product, sku='LT-M', size='M', color='Black',
++                                                     stock_quantity=3)
++        self.staff = User.objects.create_user('staffer', 's@example.com', 'pw12345!', is_staff=True)
++        self.staff.groups.add(Group.objects.get(name='Store Staff'))
++        self.owner = User.objects.create_superuser('owner', 'owner@example.com', 'pw12345!')
++        self.buyer = User.objects.create_user('buyer@example.com', 'buyer@example.com', 'pw12345!')
++
++    def make_order(self, qty=2, **kwargs):
++        defaults = dict(customer_name='Juan Cruz', customer_phone='09171234567', customer_email='juan@example.com',
++                        total_amount=Decimal('1198'), payment_method='gcash', payment_status='awaiting_verification',
++                        payment_reference='GC12345', city='Manila', street_address='1 Rizal St')
++        defaults.update(kwargs)
++        order = Order.objects.create(**defaults)
++        OrderItem.objects.create(order=order, variant=self.variant, product_name_snapshot='Logo Tee',
++                                 variant_sku_snapshot='LT-M', size_snapshot='M', color_snapshot='Black',
++                                 unit_price_snapshot=Decimal('599'), quantity=qty, line_total=Decimal('599') * qty)
++        return order
++
++    def detail_url(self, order):
++        return reverse('staffpanel:order_detail', args=[order.pk])
++
++    def act(self, order, action):
++        return self.client.post(reverse('staffpanel:order_action', args=[order.pk]), {'action': action})
++
++
++class BlankSlugRegressionTests(SiteAdminBase):
++    """The crash: a product/category saved with an empty slug had no URL and broke the product list."""
++
++    def test_models_generate_missing_slugs(self):
++        p = Product.objects.create(category=self.cat, name='Sunset Tee', slug='', base_price=1)
++        c = Category.objects.create(name='T‑Shirts', slug='')
++        self.assertEqual(p.slug, 'sunset-tee')
++        self.assertEqual(c.slug, 'tshirts')
++        self.assertEqual(Product.objects.create(category=self.cat, name='Sunset Tee', slug='', base_price=1).slug, 'sunset-tee-2')
++
++    def test_data_migration_repairs_existing_blank_rows(self):
++        Product.objects.filter(pk=self.product.pk).update(slug='')
++        Category.objects.filter(pk=self.cat.pk).update(slug='')
++        importlib.import_module('catalog.migrations.0004_fill_blank_slugs').fill_blank_slugs(global_apps, None)
++        self.product.refresh_from_db()
++        self.cat.refresh_from_db()
++        self.assertEqual((self.product.slug, self.cat.slug), ('logo-tee', 'tees'))
++
++    def test_product_list_survives_a_blank_slug(self):
++        Product.objects.filter(pk=self.product.pk).update(slug='')
++        self.client.force_login(self.staff)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_list')).status_code, 200)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_edit', args=[self.product.pk])).status_code, 200)
++
++
++class NoDjangoAdminLinksTests(SiteAdminBase):
++    def test_no_manage_page_links_to_django_admin(self):
++        order = self.make_order()
++        self.client.force_login(self.owner)
++        urls = [reverse(n) for n in ('staffpanel:dashboard', 'staffpanel:order_list', 'staffpanel:product_list',
++                                     'staffpanel:product_create', 'staffpanel:category_list', 'staffpanel:customer_list',
++                                     'staffpanel:team_list', 'staffpanel:team_add', 'staffpanel:category_create')]
++        urls += [self.detail_url(order), reverse('staffpanel:product_edit', args=[self.product.pk]),
++                 reverse('staffpanel:category_edit', args=[self.cat.pk])]
++        for url in urls:
++            resp = self.client.get(url)
++            self.assertEqual(resp.status_code, 200, url)
++            self.assertNotContains(resp, '/admin/', msg_prefix=url)
++
++
++class OrderListTests(SiteAdminBase):
++    def test_lists_and_searches(self):
++        a = self.make_order(customer_name='Alice Tan')
++        b = self.make_order(customer_name='Bob Lim', customer_phone='09998887777')
++        self.client.force_login(self.staff)
++        url = reverse('staffpanel:order_list')
++        self.assertContains(self.client.get(url), a.reference_number)
++        res = self.client.get(url, {'q': 'bob'})
++        self.assertContains(res, b.reference_number)
++        self.assertNotContains(res, a.reference_number)
++        self.assertContains(self.client.get(url, {'q': '09998887777'}), b.reference_number)
++        self.assertContains(self.client.get(url, {'q': a.reference_number.lower()}), a.reference_number)
++
++    def test_filters(self):
++        paid = self.make_order(payment_status='paid')
++        shipped = self.make_order(order_status='shipped')
++        self.client.force_login(self.staff)
++        url = reverse('staffpanel:order_list')
++        res = self.client.get(url, {'payment': 'paid'})
++        self.assertContains(res, paid.reference_number)
++        self.assertNotContains(res, shipped.reference_number)
++        res = self.client.get(url, {'status': 'shipped'})
++        self.assertContains(res, shipped.reference_number)
++        self.assertNotContains(res, paid.reference_number)
++
++    def test_garbage_filter_values_are_ignored(self):
++        order = self.make_order()
++        self.client.force_login(self.staff)
++        res = self.client.get(reverse('staffpanel:order_list'), {'status': "x' OR 1=1", 'from': 'nonsense'})
++        self.assertEqual(res.status_code, 200)
++        self.assertContains(res, order.reference_number)
++
++    def test_date_range(self):
++        old = self.make_order()
++        Order.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(days=30))
++        new = self.make_order()
++        self.client.force_login(self.staff)
++        since = (timezone.now() - timedelta(days=2)).date().isoformat()
++        res = self.client.get(reverse('staffpanel:order_list'), {'from': since})
++        self.assertContains(res, new.reference_number)
++        self.assertNotContains(res, old.reference_number)
++
++    def test_pagination(self):
++        for _ in range(27):
++            self.make_order()
++        self.client.force_login(self.staff)
++        url = reverse('staffpanel:order_list')
++        self.assertEqual(len(self.client.get(url).context['page'].object_list), 25)
++        self.assertEqual(len(self.client.get(url, {'page': 2}).context['page'].object_list), 2)
++
++    def test_buyers_and_anonymous_are_kept_out(self):
++        order = self.make_order()
++        url = reverse('staffpanel:order_list')
++        self.assertEqual(self.client.get(url).status_code, 302)
++        self.client.force_login(self.buyer)
++        for u in (url, self.detail_url(order)):
++            self.assertEqual(self.client.get(u).status_code, 403)
++        self.assertEqual(self.act(order, 'mark_paid').status_code, 403)
++
++
++class OrderDetailTests(SiteAdminBase):
++    def test_shows_everything_needed_to_process_the_order(self):
++        order = self.make_order()
++        self.client.force_login(self.staff)
++        res = self.client.get(self.detail_url(order))
++        for text in ('Juan Cruz', '09171234567', 'GC12345', 'Logo Tee', 'LT-M', '1 Rizal St'):
++            self.assertContains(res, text)
++
++    def test_saving_shipping_details_and_notes(self):
++        order = self.make_order()
++        self.client.force_login(self.staff)
++        data = {'courier_name': 'J&T Express', 'tracking_number': 'JT123', 'meetup_details': '', 'admin_notes': 'Call first',
++                'customer_name': 'Juan Cruz', 'customer_phone': '09171234567', 'customer_email': 'juan@example.com',
++                'street_address': '2 Mabini St', 'barangay': '', 'city': 'Manila', 'province': '', 'zip_code': ''}
++        resp = self.client.post(self.detail_url(order), data)
++        self.assertRedirects(resp, self.detail_url(order))
++        order.refresh_from_db()
++        self.assertEqual((order.courier_name, order.tracking_number, order.admin_notes, order.street_address),
++                         ('J&T Express', 'JT123', 'Call first', '2 Mabini St'))
++        self.assertEqual(order.total_amount, Decimal('1198'))  # money fields are untouched
++
++    def test_bad_phone_is_rejected(self):
++        order = self.make_order()
++        self.client.force_login(self.staff)
++        data = {'courier_name': '', 'tracking_number': '', 'meetup_details': '', 'admin_notes': '',
++                'customer_name': 'Juan', 'customer_phone': '12345', 'customer_email': '', 'street_address': '',
++                'barangay': '', 'city': '', 'province': '', 'zip_code': ''}
++        resp = self.client.post(self.detail_url(order), data)
++        self.assertEqual(resp.status_code, 200)
++        order.refresh_from_db()
++        self.assertEqual(order.customer_phone, '09171234567')
++
++    def test_view_only_staff_cannot_edit_or_act(self):
++        from django.contrib.auth.models import Permission
++        viewer = User.objects.create_user('viewer', 'v@example.com', 'pw12345!', is_staff=True)
++        viewer.user_permissions.add(Permission.objects.get(codename='view_order'))
++        order = self.make_order()
++        self.client.force_login(viewer)
++        res = self.client.get(self.detail_url(order))
++        self.assertEqual(res.status_code, 200)
++        self.assertNotContains(res, 'Mark as Paid')
++        self.assertEqual(self.client.post(self.detail_url(order), {'admin_notes': 'x'}).status_code, 403)
++        self.assertEqual(self.act(order, 'mark_paid').status_code, 403)
++
++
++class OrderActionTests(SiteAdminBase):
++    def setUp(self):
++        super().setUp()
++        self.client.force_login(self.staff)
++
++    def test_full_happy_path(self):
++        order = self.make_order()
++        for action in ('mark_paid', 'confirm', 'ship', 'complete'):
++            self.assertRedirects(self.act(order, action), self.detail_url(order))
++        order.refresh_from_db()
++        self.assertEqual((order.payment_status, order.order_status), ('paid', 'completed'))
++
++    def test_actions_require_post(self):
++        order = self.make_order()
++        self.assertEqual(self.client.get(reverse('staffpanel:order_action', args=[order.pk])).status_code, 405)
++
++    def test_cancel_returns_stock_exactly_once(self):
++        order = self.make_order(qty=2)  # stock is 3 now, as if 2 were already deducted from 5
++        self.act(order, 'cancel')
++        self.act(order, 'cancel')
++        self.variant.refresh_from_db()
++        self.assertEqual(self.variant.stock_quantity, 5)
++        order.refresh_from_db()
++        self.assertEqual(order.order_status, 'cancelled')
++
++    def test_cancelled_order_cannot_be_shipped_or_marked_paid(self):
++        order = self.make_order(order_status='cancelled')
++        self.act(order, 'ship')
++        self.act(order, 'mark_paid')
++        order.refresh_from_db()
++        self.assertEqual((order.order_status, order.payment_status), ('cancelled', 'awaiting_verification'))
++
++    def test_completed_order_cannot_be_cancelled(self):
++        order = self.make_order(order_status='completed')
++        self.act(order, 'cancel')
++        order.refresh_from_db()
++        self.assertEqual(order.order_status, 'completed')
++
++    def test_refund_only_when_paid(self):
++        order = self.make_order(payment_status='unpaid')
++        self.act(order, 'refund')
++        order.refresh_from_db()
++        self.assertEqual(order.payment_status, 'unpaid')
++        order.payment_status = 'paid'
++        order.save()
++        self.act(order, 'refund')
++        order.refresh_from_db()
++        self.assertEqual(order.payment_status, 'refunded')
++
++    def test_cancelling_a_paid_order_keeps_payment_status_for_manual_refund(self):
++        order = self.make_order(payment_status='paid')
++        self.act(order, 'cancel')
++        order.refresh_from_db()
++        self.assertEqual((order.order_status, order.payment_status), ('cancelled', 'paid'))
++        self.assertContains(self.client.get(self.detail_url(order)), 'Mark as Refunded')
++
++    def test_unknown_action_changes_nothing(self):
++        order = self.make_order()
++        self.assertRedirects(self.act(order, 'delete_everything'), self.detail_url(order))
++        order.refresh_from_db()
++        self.assertEqual(order.order_status, 'pending')
++
++    def test_buttons_follow_the_order_state(self):
++        order = self.make_order()
++        page = self.client.get(self.detail_url(order))
++        self.assertContains(page, 'Mark as Paid')
++        self.assertContains(page, 'Cancel order')
++        self.act(order, 'mark_paid')
++        self.assertNotContains(self.client.get(self.detail_url(order)), 'Mark as Paid')
++
++
++class CategoryTests(SiteAdminBase):
++    def setUp(self):
++        super().setUp()
++        self.client.force_login(self.staff)
++
++    def test_create_edit_and_hide(self):
++        self.client.post(reverse('staffpanel:category_create'), {'name': 'Hoodies', 'is_active': 'on'})
++        hoodies = Category.objects.get(name='Hoodies')
++        self.assertEqual(hoodies.slug, 'hoodies')
++        self.client.post(reverse('staffpanel:category_edit', args=[hoodies.pk]), {'name': 'Hoodies & Jackets'})
++        hoodies.refresh_from_db()
++        self.assertEqual((hoodies.name, hoodies.is_active, hoodies.slug), ('Hoodies & Jackets', False, 'hoodies'))
++
++    def test_list_counts_products(self):
++        self.assertContains(self.client.get(reverse('staffpanel:category_list')), 'Tees')
++
++    def test_cannot_delete_category_that_has_products(self):
++        self.client.post(reverse('staffpanel:category_delete', args=[self.cat.pk]))
++        self.assertTrue(Category.objects.filter(pk=self.cat.pk).exists())
++
++    def test_can_delete_empty_category(self):
++        empty = Category.objects.create(name='Empty', slug='empty')
++        self.client.post(reverse('staffpanel:category_delete', args=[empty.pk]))
++        self.assertFalse(Category.objects.filter(pk=empty.pk).exists())
++
++    def test_delete_needs_post(self):
++        self.assertEqual(self.client.get(reverse('staffpanel:category_delete', args=[self.cat.pk])).status_code, 405)
++
++
++class ProductDeleteTests(SiteAdminBase):
++    def test_delete_removes_product_but_keeps_order_history(self):
++        order = self.make_order()
++        self.client.force_login(self.staff)
++        self.client.post(reverse('staffpanel:product_delete', args=[self.product.pk]))
++        self.assertFalse(Product.objects.filter(pk=self.product.pk).exists())
++        item = order.items.get()
++        self.assertIsNone(item.variant)
++        self.assertEqual(item.product_name_snapshot, 'Logo Tee')
++
++    def test_delete_needs_post_and_staff(self):
++        self.client.force_login(self.staff)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_delete', args=[self.product.pk])).status_code, 405)
++        self.client.force_login(self.buyer)
++        self.assertEqual(self.client.post(reverse('staffpanel:product_delete', args=[self.product.pk])).status_code, 403)
++        self.assertTrue(Product.objects.filter(pk=self.product.pk).exists())
++
++
++class CustomerTests(SiteAdminBase):
++    def setUp(self):
++        super().setUp()
++        self.client.force_login(self.staff)
++
++    def test_lists_buyers_only_and_searches(self):
++        page = self.client.get(reverse('staffpanel:customer_list'))
++        self.assertContains(page, 'buyer@example.com')
++        self.assertNotContains(page, 'staffer')
++        self.assertNotContains(self.client.get(reverse('staffpanel:customer_list'), {'q': 'zzz'}), 'buyer@example.com')
++
++    def test_disable_and_reenable_a_customer(self):
++        url = reverse('staffpanel:account_toggle_active', args=[self.buyer.pk])
++        self.client.post(url)
++        self.buyer.refresh_from_db()
++        self.assertFalse(self.buyer.is_active)
++        self.client.logout()
++        self.assertFalse(self.client.login(username='buyer@example.com', password='pw12345!'))
++        self.client.force_login(self.staff)
++        self.client.post(url)
++        self.buyer.refresh_from_db()
++        self.assertTrue(self.buyer.is_active)
++
++    def test_staff_cannot_disable_staff_or_owner(self):
++        for target in (self.owner, self.staff):
++            self.client.post(reverse('staffpanel:account_toggle_active', args=[target.pk]))
++            target.refresh_from_db()
++            self.assertTrue(target.is_active)
++
++
++class TeamTests(SiteAdminBase):
++    def new_member(self, **kw):
++        data = {'username': 'helper', 'email': 'helper@example.com', 'password1': 'S0methingLong!', 'password2': 'S0methingLong!'}
++        data.update(kw)
++        return data
++
++    def test_only_the_owner_can_manage_the_team(self):
++        self.client.force_login(self.staff)
++        for name in ('staffpanel:team_list', 'staffpanel:team_add'):
++            self.assertEqual(self.client.get(reverse(name)).status_code, 403)
++        self.assertEqual(self.client.post(reverse('staffpanel:team_add'), self.new_member()).status_code, 403)
++        self.assertFalse(User.objects.filter(username='helper').exists())
++
++    def test_owner_adds_a_limited_staff_account(self):
++        self.client.force_login(self.owner)
++        self.client.post(reverse('staffpanel:team_add'), self.new_member())
++        helper = User.objects.get(username='helper')
++        self.assertTrue(helper.is_staff)
++        self.assertFalse(helper.is_superuser)
++        self.assertTrue(helper.groups.filter(name='Store Staff').exists())
++        self.assertTrue(helper.has_perm('catalog.add_product'))
++        self.assertFalse(helper.has_perm('auth.add_user'))
++
++    def test_validation(self):
++        self.client.force_login(self.owner)
++        url = reverse('staffpanel:team_add')
++        for bad in ({'username': 'staffer'}, {'email': 'S@example.com'}, {'password2': 'different'}, {'password1': '123', 'password2': '123'}):
++            self.client.post(url, self.new_member(**bad))
++            self.assertFalse(User.objects.filter(username='helper').exists(), bad)
++
++    def test_owner_can_disable_a_staff_account_but_not_themselves(self):
++        self.client.force_login(self.owner)
++        self.client.post(reverse('staffpanel:account_toggle_active', args=[self.staff.pk]))
++        self.staff.refresh_from_db()
++        self.assertFalse(self.staff.is_active)
++        self.client.post(reverse('staffpanel:account_toggle_active', args=[self.owner.pk]))
++        self.owner.refresh_from_db()
++        self.assertTrue(self.owner.is_active)
++
++    def test_team_link_only_shown_to_owner(self):
++        self.client.force_login(self.staff)
++        self.assertNotContains(self.client.get(reverse('staffpanel:dashboard')), reverse('staffpanel:team_list'))
++        self.client.force_login(self.owner)
++        self.assertContains(self.client.get(reverse('staffpanel:dashboard')), reverse('staffpanel:team_list'))
++
++
++@override_settings(DEBUG=True)
++class TestBuyerCommandTests(SiteAdminBase):
++    def run_cmd(self, **kw):
++        out = StringIO()
++        call_command('create_test_buyer', stdout=out, **kw)
++        return out.getvalue()
++
++    def test_creates_a_working_buyer_with_prefilled_checkout(self):
++        out = self.run_cmd()
++        self.assertIn('buyer@example.com', out)
++        self.assertIn('testbuyer123', out)
++        self.assertEqual(User.objects.filter(email='buyer@example.com').count(), 1)  # reused, not duplicated
++        self.assertFalse(User.objects.get(email='buyer@example.com').is_staff)
++        # sign in the way a customer does (email + password) and open checkout
++        resp = self.client.post(reverse('accounts:login'), {'username': 'buyer@example.com', 'password': 'testbuyer123'})
++        self.assertEqual(resp.status_code, 302)
++        self.client.post(reverse('cart:cart_add', args=[self.variant.pk]), {'quantity': 1})
++        page = self.client.get(reverse('orders:checkout'))
++        self.assertContains(page, 'Quezon City')
++        self.assertContains(page, '09171234567')
++
++    def test_is_idempotent_and_resets_the_password(self):
++        self.run_cmd(email='demo@example.com', password='first-pass-1')
++        self.run_cmd(email='demo@example.com', password='second-pass-2')
++        self.assertEqual(User.objects.filter(email='demo@example.com').count(), 1)
++        self.assertTrue(self.client.login(username='demo@example.com', password='second-pass-2'))
++
++    def test_refuses_on_a_live_site_and_for_staff_emails(self):
++        with override_settings(DEBUG=False):
++            with self.assertRaises(CommandError):
++                self.run_cmd()
++        with self.assertRaises(CommandError):
++            self.run_cmd(email='owner@example.com')  # an existing staff account's email
++        self.assertEqual(User.objects.filter(email='owner@example.com').count(), 1)
++
++
++class EndToEndTests(SiteAdminBase):
++    def test_buyer_orders_then_staff_processes_it_entirely_on_the_site(self):
++        self.client.force_login(self.buyer)
++        self.client.post(reverse('cart:cart_add', args=[self.variant.pk]), {'quantity': 2})
++        data = {'customer_name': 'Test Buyer', 'customer_phone': '09171234567', 'customer_email': 'buyer@example.com',
++                'street_address': '1 St', 'barangay': 'B', 'city': 'QC', 'province': 'NCR', 'zip_code': '1100',
++                'fulfillment_method': 'courier', 'payment_method': 'gcash', 'checkout_token': 'e' * 32}
++        self.client.post(reverse('orders:checkout'), data)
++        order = Order.objects.get()
++        self.variant.refresh_from_db()
++        self.assertEqual(self.variant.stock_quantity, 1)
++
++        self.client.force_login(self.staff)
++        self.assertContains(self.client.get(reverse('staffpanel:dashboard')), order.reference_number)
++        for action in ('mark_paid', 'confirm', 'ship'):
++            self.act(order, action)
++        self.client.post(self.detail_url(order), {
++            'courier_name': 'LBC', 'tracking_number': 'LBC999', 'meetup_details': '', 'admin_notes': '',
++            'customer_name': 'Test Buyer', 'customer_phone': '09171234567', 'customer_email': 'buyer@example.com',
++            'street_address': '1 St', 'barangay': 'B', 'city': 'QC', 'province': 'NCR', 'zip_code': '1100'})
++        self.act(order, 'complete')
++        order.refresh_from_db()
++        self.assertEqual((order.payment_status, order.order_status, order.tracking_number), ('paid', 'completed', 'LBC999'))
++
++        # ...and the customer sees the result on the public tracking page
++        self.client.logout()
++        res = self.client.post(reverse('orders:order_status_lookup'),
++                               {'reference_number': order.reference_number, 'customer_phone': '09171234567'})
++        self.assertContains(res, 'LBC999')
++
++
++class GrantAccessTests(SiteAdminBase):
++    def test_owner_can_give_an_empty_staff_account_store_access(self):
++        bare = User.objects.create_user('bare', 'bare@example.com', 'pw12345!', is_staff=True)
++        self.client.force_login(bare)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_list')).status_code, 403)
++        self.client.force_login(self.owner)
++        self.assertContains(self.client.get(reverse('staffpanel:team_list')), 'Grant store access')
++        self.client.post(reverse('staffpanel:team_grant_access', args=[bare.pk]))
++        self.client.force_login(bare)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_list')).status_code, 200)
++        self.assertFalse(User.objects.get(pk=bare.pk).is_superuser)
++
++    def test_only_the_owner_can_grant_and_never_to_buyers(self):
++        self.client.force_login(self.staff)
++        self.assertEqual(self.client.post(reverse('staffpanel:team_grant_access', args=[self.staff.pk])).status_code, 403)
++        self.client.force_login(self.owner)
++        self.assertEqual(self.client.post(reverse('staffpanel:team_grant_access', args=[self.buyer.pk])).status_code, 404)
+diff --git a/staffpanel/urls.py b/staffpanel/urls.py
+index f9f2ff1..80b6afd 100644
+--- a/staffpanel/urls.py
++++ b/staffpanel/urls.py
+@@ -1,12 +1,29 @@
+ from django.urls import path
+ 
+-from . import views
++from . import account_views, category_views, order_views, views
+ 
+ app_name = 'staffpanel'
+ 
+ urlpatterns = [
+     path('', views.dashboard, name='dashboard'),
++    # products
+     path('products/', views.product_list, name='product_list'),
+     path('products/new/', views.product_create, name='product_create'),
+     path('products/<int:pk>/', views.product_edit, name='product_edit'),
++    path('products/<int:pk>/delete/', views.product_delete, name='product_delete'),
++    # categories
++    path('categories/', category_views.category_list, name='category_list'),
++    path('categories/new/', category_views.category_create, name='category_create'),
++    path('categories/<int:pk>/', category_views.category_edit, name='category_edit'),
++    path('categories/<int:pk>/delete/', category_views.category_delete, name='category_delete'),
++    # orders
++    path('orders/', order_views.order_list, name='order_list'),
++    path('orders/<int:pk>/', order_views.order_detail, name='order_detail'),
++    path('orders/<int:pk>/action/', order_views.order_action, name='order_action'),
++    # people
++    path('customers/', account_views.customer_list, name='customer_list'),
++    path('team/', account_views.team_list, name='team_list'),
++    path('team/new/', account_views.team_add, name='team_add'),
++    path('team/<int:pk>/grant-access/', account_views.team_grant_access, name='team_grant_access'),
++    path('accounts/<int:pk>/toggle-active/', account_views.account_toggle_active, name='account_toggle_active'),
+ ]
+diff --git a/staffpanel/views.py b/staffpanel/views.py
+index 1185728..f82a48b 100644
+--- a/staffpanel/views.py
++++ b/staffpanel/views.py
+@@ -4,6 +4,7 @@ from django.contrib import messages
+ from django.db import IntegrityError, transaction
+ from django.db.models import Count, Q, Sum
+ from django.shortcuts import get_object_or_404, redirect, render
++from django.views.decorators.http import require_POST
+ 
+ from catalog.models import Product, ProductVariant
+ from orders.models import Order
+@@ -105,3 +106,14 @@ def _post_save_notices(request, product, created):
+                                   'so customers cannot buy it yet.')
+     if not product.images.exists():
+         messages.info(request, 'No photos yet — customers will see a placeholder until you add one.')
++
++
++@require_POST
++@staff_required('catalog.delete_product')
++def product_delete(request, pk):
++    """Permanently remove a product. Past orders keep their own copy of what was bought."""
++    product = get_object_or_404(Product, pk=pk)
++    name = product.name
++    product.delete()
++    messages.success(request, f'"{name}" was deleted. (Tip: untick "Show in the shop" next time to just hide a product.)')
++    return redirect('staffpanel:product_list')
+diff --git a/static/css/style.css b/static/css/style.css
+index f4479b3..0715607 100644
+--- a/static/css/style.css
++++ b/static/css/style.css
+@@ -1853,3 +1853,26 @@ a.stat-card:hover { border-color: var(--color-accent); }
+ .badge { display: inline-block; padding: .15rem .55rem; border-radius: var(--radius-full); font-size: .75rem; font-weight: 600; }
+ .badge--ok { background: rgba(52,211,153,.15); color: var(--color-success); }
+ .badge--muted { background: var(--color-surface); color: var(--color-text-muted); }
++
++/* ---------- Manage Store: orders, filters, status badges ---------- */
++.panel-filters { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; margin-bottom: var(--space-md); }
++.panel-filters input, .panel-filters select { padding: .5rem .7rem; border: 1px solid var(--color-border-light); border-radius: var(--radius-sm); background: var(--color-bg-input); color: var(--color-text); }
++.panel-filters .form-input { flex: 1; min-width: 220px; }
++.panel-date { display: inline-flex; align-items: center; gap: var(--space-xs); color: var(--color-text-muted); font-size: .85rem; }
++.panel-pager { display: flex; gap: var(--space-md); align-items: center; justify-content: center; margin: var(--space-md) 0 var(--space-xl); color: var(--color-text-muted); }
++.panel-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--space-lg); }
++.panel-subheading { font-size: .85rem; text-transform: uppercase; letter-spacing: .04em; color: var(--color-text-muted); margin: var(--space-md) 0 var(--space-xs); }
++.panel-total { font-size: 1.3rem; font-weight: 700; }
++.panel-actions--tight { margin-bottom: var(--space-sm); }
++.panel-details { margin: var(--space-md) 0; border: 1px dashed var(--color-border-light); border-radius: var(--radius-sm); padding: var(--space-md); }
++.panel-details summary { cursor: pointer; color: var(--color-text-muted); }
++.panel-danger { margin: 0 0 var(--space-2xl); }
++.panel form[onsubmit] { display: inline; }
++.btn--info { background: var(--color-info); color: #06121f; }
++.btn--success { background: var(--color-success); color: #04201a; }
++.badge--pending, .badge--awaiting_verification, .badge--unpaid { background: rgba(251,191,36,.15); color: var(--color-warning); }
++.badge--confirmed, .badge--processing { background: rgba(96,165,250,.15); color: var(--color-info); }
++.badge--shipped { background: rgba(6,182,212,.15); color: #22d3ee; }
++.badge--completed, .badge--paid { background: rgba(52,211,153,.15); color: var(--color-success); }
++.badge--cancelled, .badge--failed { background: rgba(248,113,113,.15); color: var(--color-danger); }
++.badge--refunded { background: rgba(139,92,246,.18); color: #a78bfa; }

@@ -1,0 +1,9 @@
+<nav class="panel-nav" aria-label="Store management">
+  <a href="{% url 'staffpanel:dashboard' %}" class="panel-nav__link {% if panel_active == 'dashboard' %}panel-nav__link--active{% endif %}">Dashboard</a>
+  {% if perms.orders.view_order %}<a href="{% url 'staffpanel:order_list' %}" class="panel-nav__link {% if panel_active == 'orders' %}panel-nav__link--active{% endif %}">Orders</a>{% endif %}
+  {% if perms.catalog.view_product %}<a href="{% url 'staffpanel:product_list' %}" class="panel-nav__link {% if panel_active == 'products' %}panel-nav__link--active{% endif %}">Products</a>{% endif %}
+  {% if perms.catalog.view_category %}<a href="{% url 'staffpanel:category_list' %}" class="panel-nav__link {% if panel_active == 'categories' %}panel-nav__link--active{% endif %}">Categories</a>{% endif %}
+  {% if perms.orders.view_order %}<a href="{% url 'staffpanel:customer_list' %}" class="panel-nav__link {% if panel_active == 'customers' %}panel-nav__link--active{% endif %}">Customers</a>{% endif %}
+  {% if user.is_superuser %}<a href="{% url 'staffpanel:team_list' %}" class="panel-nav__link {% if panel_active == 'team' %}panel-nav__link--active{% endif %}">Team</a>{% endif %}
+  {% if perms.catalog.add_product %}<a href="{% url 'staffpanel:product_create' %}" class="panel-nav__link {% if panel_active == 'new' %}panel-nav__link--active{% endif %}">+ Add product</a>{% endif %}
+</nav>

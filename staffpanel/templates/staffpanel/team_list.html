@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Team – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Team</h1>
+  {% include 'staffpanel/_nav.html' %}
+  <p class="panel-intro">Staff accounts run the store (products, orders) but can't shop. <strong>Owner</strong> accounts can also manage this team page.</p>
+  <div class="panel-search"><a href="{% url 'staffpanel:team_add' %}" class="btn btn--primary btn--sm">+ Add staff account</a></div>
+  <div class="panel-table-wrap"><table class="panel-table">
+    <thead><tr><th>Account</th><th>Role</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for m in members %}
+      <tr>
+        <td>{{ m.username }}{% if m.email %}<br /><small class="panel-help">{{ m.email }}</small>{% endif %}</td>
+        <td>{% if m.is_superuser %}Owner{% elif m.has_store_access %}Store staff{% else %}<span class="badge badge--failed">No permissions</span>
+          <form method="post" action="{% url 'staffpanel:team_grant_access' m.pk %}">{% csrf_token %}<button type="submit" class="btn btn--primary btn--sm">Grant store access</button></form>{% endif %}</td>
+        <td>{% if m.is_active %}<span class="badge badge--ok">Active</span>{% else %}<span class="badge badge--muted">Disabled</span>{% endif %}</td>
+        <td>{% if not m.is_superuser and m.pk != request.user.pk %}
+          <form method="post" action="{% url 'staffpanel:account_toggle_active' m.pk %}" onsubmit="return confirm('{% if m.is_active %}Disable{% else %}Re-enable{% endif %} this staff account?');">{% csrf_token %}
+            <button type="submit" class="btn btn--secondary btn--sm">{% if m.is_active %}Disable{% else %}Re-enable{% endif %}</button></form>{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endblock %}

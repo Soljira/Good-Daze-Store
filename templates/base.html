@@ -41,8 +41,8 @@
                 <a href="{% url 'orders:order_status_lookup' %}" class="site-nav__link">Track Order</a>
                 {% if user.is_authenticated %}
                     {% if user.is_staff %}
-                        {# Store owner / staff — go straight to Django Admin #}
-                        <a href="/admin/" class="site-nav__link site-nav__register">Admin Panel</a>
+                        {# Store owner / staff — manage the store; staff accounts do not shop #}
+                        <a href="{% url 'staffpanel:dashboard' %}" class="site-nav__link site-nav__register">Manage Store</a>
                     {% else %}
                         {# Registered buyer #}
                         <a href="{% url 'accounts:dashboard' %}" class="site-nav__link">My Account</a>
@@ -56,12 +56,14 @@
                     <a href="{% url 'accounts:login' %}" class="site-nav__link">Sign In</a>
                     <a href="{% url 'accounts:register' %}" class="site-nav__link site-nav__register">Register</a>
                 {% endif %}
+                {% if not user.is_staff %}
                 <a href="{% url 'cart:cart_detail' %}" class="site-nav__link site-nav__cart">
                     Cart
                     {% if cart|length > 0 %}
                         <span class="cart-badge">{{ cart|length }}</span>
                     {% endif %}
                 </a>
+                {% endif %}
             </nav>
         </div>
     </header>

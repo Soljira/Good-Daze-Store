@@ -1,5 +1,7 @@
 from django.conf import settings
 from django.db import models
+
+from .slugs import unique_slug
 from cloudinary.models import CloudinaryField
 
 
@@ -14,6 +16,11 @@ class Category(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = unique_slug(Category, self.name, self.pk, fallback='category')
+        super().save(*args, **kwargs)
 
 
 class Product(models.Model):
@@ -43,6 +50,11 @@ class Product(models.Model):
 
     def __str__(self):
         return self.name
+
+    def save(self, *args, **kwargs):
+        if not self.slug:
+            self.slug = unique_slug(Product, self.name, self.pk, fallback='product')
+        super().save(*args, **kwargs)
 
     @property
     def primary_image(self):

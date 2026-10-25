@@ -1,0 +1,53 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}Manage Store – Good Daze{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Manage Store</h1>
+  <p class="panel-intro">Signed in as <strong>{{ request.user.get_username }}</strong> (staff). Staff accounts run the store; they can't place orders.</p>
+  {% include 'staffpanel/_nav.html' with panel_active='dashboard' %}
+
+  <div class="panel-stats">
+    <a class="stat-card" href="{% if perms.orders.view_order %}{% url 'staffpanel:order_list' %}?status=pending{% else %}#{% endif %}">
+      <span class="stat-card__num">{{ pending_orders }}</span><span class="stat-card__label">Pending orders</span>
+    </a>
+    <a class="stat-card {% if awaiting_payment %}stat-card--alert{% endif %}" href="{% if perms.orders.view_order %}{% url 'staffpanel:order_list' %}?payment=awaiting_verification{% else %}#{% endif %}">
+      <span class="stat-card__num">{{ awaiting_payment }}</span><span class="stat-card__label">Payments to verify</span>
+    </a>
+    <a class="stat-card {% if low_stock %}stat-card--warn{% endif %}" href="{% url 'staffpanel:product_list' %}">
+      <span class="stat-card__num">{{ low_stock }}</span><span class="stat-card__label">Low stock (≤ {{ low_stock_threshold }})</span>
+    </a>
+    <a class="stat-card {% if out_of_stock %}stat-card--alert{% endif %}" href="{% url 'staffpanel:product_list' %}">
+      <span class="stat-card__num">{{ out_of_stock }}</span><span class="stat-card__label">Sold-out variants</span>
+    </a>
+    <div class="stat-card"><span class="stat-card__num">{{ published_products }}</span><span class="stat-card__label">Products in shop</span></div>
+    <div class="stat-card"><span class="stat-card__num">{{ draft_products }}</span><span class="stat-card__label">Hidden drafts</span></div>
+  </div>
+
+  {% if perms.orders.view_order %}
+  <h2 class="panel-heading">Recent orders</h2>
+  {% if recent_orders %}
+  <div class="panel-table-wrap">
+    <table class="panel-table">
+      <thead><tr><th>Reference</th><th>Customer</th><th>Total</th><th>Payment</th><th>Status</th><th>Placed</th></tr></thead>
+      <tbody>
+      {% for order in recent_orders %}
+        <tr>
+          <td><a href="{% url 'staffpanel:order_detail' order.pk %}">{{ order.reference_number }}</a></td>
+          <td>{{ order.customer_name }}</td>
+          <td>₱{{ order.total_amount|intcomma }}</td>
+          <td>{{ order.get_payment_status_display }}</td>
+          <td>{{ order.get_order_status_display }}</td>
+          <td>{{ order.created_at|naturaltime }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p><a href="{% url 'staffpanel:order_list' %}">All orders →</a> (open an order to verify payment and mark it paid or shipped)</p>
+  {% else %}
+  <p class="panel-intro">No orders yet.</p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

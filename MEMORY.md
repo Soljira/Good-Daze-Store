@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
 - Current phase: Phase 1 MVP — ready for production deployment and client testing
 - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
-- Blocked by: None (all 85 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+- Blocked by: None (all 164 tests pass; `manage.py check --deploy` clean for production with proper env vars)
 
 ## Decisions
 
@@ -31,6 +31,17 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - 2026-10-24 Never paste real customer data, order records, or production credentials into AI tool prompts
 
 ## Known Issues / Gotchas
+
+- **All admin tasks live on the site under /manage/** (orders workflow, products, categories, customers, team). No page links to Django admin; /admin/ still exists for the developer. Order buttons are explicit per-order POSTs defined in `staffpanel/order_actions.py` (no bulk actions).
+- Team page + staff-account toggling is **superuser-only**; customers page uses `orders.view_order`/`change_order`. Never give the Store Staff group `auth.*` permissions (admin privilege escalation).
+- **Blank slugs:** `Product`/`Category.save()` generate a slug when empty (`catalog/slugs.py`); migration `catalog 0004` repaired legacy rows. Don't reintroduce `slug=''`.
+- `python manage.py create_test_buyer` makes/reset a demo customer (buyer@example.com / testbuyer123) — DEBUG only. Matches by email first so no duplicate emails.
+
+- **Roles:** staff (`is_staff`, incl. superusers) can NOT shop — `accounts.roles.buyers_only` guards cart/checkout/My Account (redirects to /manage/) and `process_checkout` raises for staff. Buyers can't enter /manage/ (403).
+- **/manage/ (`staffpanel` app)** = in-site product management (dashboard, product list, add/edit product + variants + photos in one form). Orders stay in Django admin. Permission-gated via `staff_required(perms)`.
+- Photo uploads: `ValidatedImageField` checks extension, 5 MB cap and file signature BEFORE the Cloudinary upload (upload happens at model save inside the transaction). Tests mock `cloudinary.uploader.upload`.
+- `cart/tests.py` has its own ROOT_URLCONF: any new namespace linked from base.html (now `staffpanel`) must be added there.
+- `python manage.py create_store_owner` makes a staff (non-superuser) account in the Store Staff group.
 
 - **Sign Out is a POST form in the nav** (Django 5 LogoutView rejects GET). Staff/admin sessions end on browser close (`accounts/signals.py`); buyers stay logged in. Admin and storefront share one session cookie by design.
 - **Checkout is idempotent via `Order.checkout_token`** (hidden form field). Never remove it from `checkout.html`.
@@ -94,7 +105,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - [x] WhiteNoise for production static files
 - [x] dj-database-url for PostgreSQL in production
 - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
-- [x] Full test coverage: 85 tests (accounts, cart, catalog, orders, storefront)
+- [x] Full test coverage: 164 tests (accounts, cart, catalog, orders, storefront)
 - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
 - [x] Sign Out in nav; staff sessions end on browser close
 - [x] Product material/fit fields + display; category breadcrumb

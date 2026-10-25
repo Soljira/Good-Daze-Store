@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% block title %}Add staff account – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Add staff account</h1>
+  {% include 'staffpanel/_nav.html' %}
+  <p class="panel-intro">Creates a limited <strong>Store Staff</strong> account: can manage products, categories and orders, but can't shop, delete orders or manage the team.</p>
+  <form method="post" class="panel-form panel-card" novalidate>
+    {% csrf_token %}
+    {% include 'staffpanel/_field.html' with field=form.username %}
+    {% include 'staffpanel/_field.html' with field=form.email %}
+    {% include 'staffpanel/_field.html' with field=form.password1 %}
+    {% include 'staffpanel/_field.html' with field=form.password2 %}
+    <div class="panel-actions panel-actions--tight"><button type="submit" class="btn btn--primary">Create account</button><a href="{% url 'staffpanel:team_list' %}" class="btn btn--secondary">Cancel</a></div>
+  </form>
+</div>
+{% endblock %}

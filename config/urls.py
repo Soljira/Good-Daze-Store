@@ -16,6 +16,7 @@ def robots_txt(request):
     lines = [
         "User-agent: *",
         "Disallow: /admin/",
+        "Disallow: /manage/",
         "Disallow: /checkout/",
         "Disallow: /cart/",
         "Disallow: /accounts/",
@@ -27,6 +28,7 @@ def robots_txt(request):
 urlpatterns = [
     path('admin/', admin.site.urls),
     path('accounts/', include('accounts.urls')),
+    path('manage/', include('staffpanel.urls')),
     path('cart/', include('cart.urls')),
     path('', include('orders.urls')),
     path('', include('storefront.urls')),

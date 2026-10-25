@@ -1,0 +1,32 @@
+{% extends 'base.html' %}
+{% block title %}Customers – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Customers</h1>
+  {% include 'staffpanel/_nav.html' %}
+  <form method="get" class="panel-search">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search by email, name or phone" aria-label="Search customers" class="form-input" />
+    <button type="submit" class="btn btn--secondary btn--sm">Search</button>
+  </form>
+  {% if page.object_list %}
+  <div class="panel-table-wrap"><table class="panel-table">
+    <thead><tr><th>Customer</th><th>Phone</th><th>Orders</th><th>Joined</th><th>Account</th><th></th></tr></thead>
+    <tbody>{% for c in page.object_list %}
+      <tr>
+        <td>{{ c.email|default:c.username }}{% if c.get_full_name %}<br /><small class="panel-help">{{ c.get_full_name }}</small>{% endif %}</td>
+        <td>{{ c.profile.phone|default:"—" }}</td>
+        <td>{% if c.order_count %}<a href="{% url 'staffpanel:order_list' %}?q={{ c.email|urlencode }}">{{ c.order_count }}</a>{% else %}0{% endif %}</td>
+        <td>{{ c.date_joined|date:"M j, Y" }}</td>
+        <td>{% if c.is_active %}<span class="badge badge--ok">Active</span>{% else %}<span class="badge badge--muted">Disabled</span>{% endif %}</td>
+        <td>{% if perms.orders.change_order %}
+          <form method="post" action="{% url 'staffpanel:account_toggle_active' c.pk %}" onsubmit="return confirm('{% if c.is_active %}Disable{% else %}Re-enable{% endif %} this customer account?');">{% csrf_token %}
+            <button type="submit" class="btn btn--secondary btn--sm">{% if c.is_active %}Disable{% else %}Re-enable{% endif %}</button></form>{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if page.has_other_pages %}<div class="panel-pager">
+    {% if page.has_previous %}<a class="btn btn--secondary btn--sm" href="?{% if q %}q={{ q|urlencode }}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
+    <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="btn btn--secondary btn--sm" href="?{% if q %}q={{ q|urlencode }}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}</div>{% endif %}
+  {% else %}<p class="panel-intro">No customers found.</p>{% endif %}
+</div>
+{% endblock %}

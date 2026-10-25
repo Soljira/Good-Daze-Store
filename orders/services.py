@@ -56,6 +56,10 @@ def process_checkout(request, form_data=None):
     6. Clear the session cart
     7. Return the created Order
     """
+    user = getattr(request, 'user', None)
+    if user is not None and user.is_authenticated and user.is_staff:
+        raise ValueError("Staff accounts cannot place orders.")
+
     cart = Cart(request)
     if len(cart) == 0:
         raise ValueError("Cannot process checkout: your cart is empty.")

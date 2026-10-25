@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
 from django.views.decorators.http import require_POST
 
+from accounts.roles import buyers_only
 from .forms import CheckoutForm, OrderStatusLookupForm, PaymentReferenceForm
 from .models import Order
 from .services import process_checkout
@@ -28,6 +29,7 @@ def get_cart_url():
     return '/cart/'
 
 
+@buyers_only
 def checkout(request):
     """
     Handle checkout view:

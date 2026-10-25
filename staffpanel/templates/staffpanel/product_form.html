@@ -1,0 +1,85 @@
+{% extends 'base.html' %}
+{% block title %}{% if creating %}Add product{% else %}Edit {{ product.name }}{% endif %} – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">{% if creating %}Add product{% else %}Edit product{% endif %}</h1>
+  {% include 'staffpanel/_nav.html' with panel_active=creating|yesno:'new,products' %}
+
+  <form method="post" enctype="multipart/form-data" class="panel-form" novalidate>
+    {% csrf_token %}
+    {% if form.non_field_errors %}<div class="alert alert--error">{% for e in form.non_field_errors %}<p>{{ e }}</p>{% endfor %}</div>{% endif %}
+
+    <section class="panel-card">
+      <h2 class="panel-heading">1. Details</h2>
+      {% include 'staffpanel/_field.html' with field=form.name %}
+      {% include 'staffpanel/_field.html' with field=form.category %}
+      {% include 'staffpanel/_field.html' with field=form.base_price %}
+      {% include 'staffpanel/_field.html' with field=form.description %}
+      <div class="panel-row">
+        {% include 'staffpanel/_field.html' with field=form.material %}
+        {% include 'staffpanel/_field.html' with field=form.fit_notes %}
+      </div>
+      <div class="form-group panel-check">
+        <label><input type="checkbox" name="{{ form.is_published.html_name }}" {% if form.is_published.value %}checked{% endif %} /> {{ form.is_published.label }}</label>
+        <small class="panel-help">Untick to keep it hidden (e.g. an upcoming drop).</small>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <h2 class="panel-heading">2. Sizes, colors &amp; stock</h2>
+      <p class="panel-help">One row per size/color. Customers can only buy variants that are active and in stock. Tick “Remove” to delete a row.</p>
+      {{ variants.management_form }}
+      {% if variants.non_form_errors %}<p class="panel-error">{{ variants.non_form_errors }}</p>{% endif %}
+      <div class="panel-table-wrap">
+        <table class="panel-table panel-table--form">
+          <thead><tr><th>Size</th><th>Color</th><th>Stock</th><th>Special price (₱)</th><th>SKU</th><th>Active</th><th>Remove</th></tr></thead>
+          <tbody>
+          {% for vf in variants %}
+            <tr>
+              <td>{{ vf.id }}{{ vf.size }}{% for e in vf.size.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
+              <td>{{ vf.color }}{% for e in vf.color.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
+              <td>{{ vf.stock_quantity }}{% for e in vf.stock_quantity.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
+              <td>{{ vf.price_override }}{% for e in vf.price_override.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
+              <td>{{ vf.sku }}{% for e in vf.sku.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}{% for e in vf.non_field_errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
+              <td>{{ vf.is_active }}</td>
+              <td>{% if vf.instance.pk %}{{ vf.DELETE }}{% endif %}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel-card">
+      <h2 class="panel-heading">3. Photos</h2>
+      <p class="panel-help">JPG, PNG, WebP or GIF, up to 5 MB each. The photo with the lowest order number is the main photo. To replace a photo, upload a new one in its box.</p>
+      {{ images.management_form }}
+      {% if images.non_form_errors %}<p class="panel-error">{{ images.non_form_errors }}</p>{% endif %}
+      <div class="photo-grid">
+        {% for imf in images %}
+          <div class="photo-card">
+            {{ imf.id }}
+            {% if imf.instance.pk %}<img src="{{ imf.instance.image.url }}" alt="{{ imf.instance.alt_text }}" class="photo-card__thumb" loading="lazy" />{% else %}<div class="photo-card__thumb photo-card__thumb--empty">New photo</div>{% endif %}
+            <div class="form-group"><label for="{{ imf.image.id_for_label }}">{% if imf.instance.pk %}Replace photo{% else %}Photo{% endif %}</label>{{ imf.image }}{% for e in imf.image.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</div>
+            <div class="form-group"><label for="{{ imf.alt_text.id_for_label }}">{{ imf.alt_text.label }}</label>{{ imf.alt_text }}</div>
+            <div class="form-group"><label for="{{ imf.sort_order.id_for_label }}">{{ imf.sort_order.label }}</label>{{ imf.sort_order }}</div>
+            {% if imf.instance.pk %}<label class="panel-remove">{{ imf.DELETE }} Remove this photo</label>{% endif %}
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+
+    <div class="panel-actions">
+      <button type="submit" class="btn btn--primary">{% if creating %}Create product{% else %}Save changes{% endif %}</button>
+      <a href="{% url 'staffpanel:product_list' %}" class="btn btn--secondary">Cancel</a>
+      {% if product and product.is_published and product.slug %}<a href="{% url 'catalog:product_detail' product.slug %}" class="btn btn--secondary">View in shop</a>{% endif %}
+    </div>
+  </form>
+  {% if product and perms.catalog.delete_product %}
+  <form method="post" action="{% url 'staffpanel:product_delete' product.pk %}" class="panel-danger" onsubmit="return confirm('Permanently delete this product, its sizes and photos? Past orders keep their own record. To just hide it, untick Show in the shop instead.');">
+    {% csrf_token %}<button type="submit" class="btn btn--danger btn--sm">Delete product</button>
+    <small class="panel-help">Permanent. To hide a product instead, untick “Show in the shop” above.</small>
+  </form>
+  {% endif %}
+</div>
+{% endblock %}

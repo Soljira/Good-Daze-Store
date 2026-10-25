@@ -1,0 +1,9 @@
+{% extends 'base.html' %}
+{% block title %}Not allowed – Good Daze{% endblock %}
+{% block content %}
+<div style="max-width:560px;margin:4rem auto;text-align:center;padding:0 1rem;">
+  <h1 class="page-title">You don't have access to that page</h1>
+  <p style="color:var(--color-text-muted);margin:1rem 0 2rem;">This area is for store staff. If you think this is a mistake, ask the store owner to check your account's permissions.</p>
+  <a href="{% url 'storefront:home' %}" class="btn btn--primary">Back to the shop</a>
+</div>
+{% endblock %}

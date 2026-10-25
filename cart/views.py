@@ -4,6 +4,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET, require_POST
 
 from catalog.models import ProductVariant
+from accounts.roles import buyers_only
 from .cart import Cart
 
 
@@ -20,6 +21,7 @@ def _redirect_back_or_cart(request):
 
 
 @require_GET
+@buyers_only
 def cart_detail(request):
     """
     Render cart items with quantities, prices, subtotals.
@@ -73,6 +75,7 @@ def cart_detail(request):
 
 
 @require_POST
+@buyers_only
 def cart_add(request, variant_id):
     """
     Validate that variant exists, is active, and has sufficient stock.
@@ -130,6 +133,7 @@ def cart_add(request, variant_id):
 
 
 @require_POST
+@buyers_only
 def cart_update(request, variant_id):
     """
     Get new quantity from POST data, validate stock, update cart,
@@ -191,6 +195,7 @@ def cart_update(request, variant_id):
 
 
 @require_POST
+@buyers_only
 def cart_remove(request, variant_id):
     """
     Remove item from cart and redirect to cart detail.

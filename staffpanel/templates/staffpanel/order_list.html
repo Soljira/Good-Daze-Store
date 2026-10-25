@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}Orders – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Orders</h1>
+  {% include 'staffpanel/_nav.html' %}
+
+  <form method="get" class="panel-filters">
+    <input type="search" name="q" value="{{ q }}" placeholder="Reference, name, phone or email" aria-label="Search orders" class="form-input" />
+    <select name="status" aria-label="Order status"><option value="">Any status</option>{% for v, l in status_choices %}<option value="{{ v }}" {% if selected.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+    <select name="payment" aria-label="Payment status"><option value="">Any payment</option>{% for v, l in payment_choices %}<option value="{{ v }}" {% if selected.payment == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+    <select name="fulfillment" aria-label="Fulfillment"><option value="">Courier or meetup</option>{% for v, l in fulfillment_choices %}<option value="{{ v }}" {% if selected.fulfillment == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+    <select name="method" aria-label="Payment method"><option value="">Any payment method</option>{% for v, l in method_choices %}<option value="{{ v }}" {% if selected.method == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+    <label class="panel-date">From <input type="date" name="from" value="{{ from }}" /></label>
+    <label class="panel-date">To <input type="date" name="to" value="{{ to }}" /></label>
+    <button type="submit" class="btn btn--secondary btn--sm">Filter</button>
+    <a href="{% url 'staffpanel:order_list' %}" class="btn btn--secondary btn--sm">Clear</a>
+  </form>
+
+  {% if page.object_list %}
+  <div class="panel-table-wrap">
+    <table class="panel-table">
+      <thead><tr><th>Reference</th><th>Placed</th><th>Customer</th><th>Total</th><th>Payment</th><th>Status</th><th>Delivery</th></tr></thead>
+      <tbody>
+      {% for o in page.object_list %}
+        <tr>
+          <td><a href="{% url 'staffpanel:order_detail' o.pk %}"><strong>{{ o.reference_number }}</strong></a></td>
+          <td>{{ o.created_at|date:"M j, g:i A" }}</td>
+          <td>{{ o.customer_name }}<br /><small class="panel-help">{{ o.customer_phone }}</small></td>
+          <td>₱{{ o.total_amount|intcomma }}<br /><small class="panel-help">{{ o.get_payment_method_display }}</small></td>
+          <td><span class="badge badge--{{ o.payment_status }}">{{ o.get_payment_status_display }}</span></td>
+          <td><span class="badge badge--{{ o.order_status }}">{{ o.get_order_status_display }}</span></td>
+          <td>{{ o.get_fulfillment_method_display }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="panel-help">{{ page.paginator.count }} order{{ page.paginator.count|pluralize }}</p>
+  {% if page.has_other_pages %}
+  <div class="panel-pager">
+    {% if page.has_previous %}<a class="btn btn--secondary btn--sm" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.previous_page_number }}">← Newer</a>{% endif %}
+    <span>Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+    {% if page.has_next %}<a class="btn btn--secondary btn--sm" href="?{% if querystring %}{{ querystring }}&{% endif %}page={{ page.next_page_number }}">Older →</a>{% endif %}
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="panel-intro">No orders match.</p>
+  {% endif %}
+</div>
+{% endblock %}

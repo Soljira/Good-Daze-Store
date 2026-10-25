@@ -85,7 +85,13 @@
       <div id="stockStatus" class="stock-badge" style="display:none;"></div>
 
       <!-- Quantity + Add to Cart -->
-      <form id="addToCartForm" method="post" action="" style="display:none;">
+      {% if user.is_staff %}
+      <div class="alert alert--info" role="note">
+        You're signed in as store staff, so ordering is turned off for this account.
+        {% if perms.catalog.change_product %}<a href="{% url 'staffpanel:product_edit' product.pk %}" class="btn btn--primary btn--sm" style="margin-left:.5rem;">Edit this product</a>{% endif %}
+      </div>
+      {% endif %}
+      <form id="addToCartForm" method="post" action="" class="{% if user.is_staff %}staff-hidden{% endif %}" style="display:none;">
         {% csrf_token %}
         <div class="qty-add">
           <label for="qtyInput" class="qty-add__label">Qty:</label>

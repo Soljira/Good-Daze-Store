@@ -1,0 +1,19 @@
+{% extends 'base.html' %}
+{% block title %}Categories – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Categories</h1>
+  {% include 'staffpanel/_nav.html' %}
+  <div class="panel-search">{% if perms.catalog.add_category %}<a href="{% url 'staffpanel:category_create' %}" class="btn btn--primary btn--sm">+ Add category</a>{% endif %}</div>
+  {% if categories %}
+  <div class="panel-table-wrap"><table class="panel-table">
+    <thead><tr><th>Name</th><th>Products</th><th>Status</th><th></th></tr></thead>
+    <tbody>{% for c in categories %}
+      <tr><td>{{ c.name }}</td><td>{{ c.product_count }}</td>
+        <td>{% if c.is_active %}<span class="badge badge--ok">In shop</span>{% else %}<span class="badge badge--muted">Hidden</span>{% endif %}</td>
+        <td class="panel-table__actions">{% if perms.catalog.change_category %}<a href="{% url 'staffpanel:category_edit' c.pk %}">Edit</a>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p class="panel-intro">No categories yet. Add one before adding products.</p>{% endif %}
+</div>
+{% endblock %}

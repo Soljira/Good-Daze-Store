@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% load humanize %}
+{% block title %}Products – Manage Store{% endblock %}
+{% block content %}
+<div class="panel">
+  <h1 class="page-title">Products</h1>
+  {% include 'staffpanel/_nav.html' with panel_active='products' %}
+
+  <form method="get" class="panel-search">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search by name or category" aria-label="Search products" class="form-input" />
+    <button type="submit" class="btn btn--secondary btn--sm">Search</button>
+    {% if perms.catalog.add_product %}<a href="{% url 'staffpanel:product_create' %}" class="btn btn--primary btn--sm">+ Add product</a>{% endif %}
+  </form>
+
+  {% if products %}
+  <div class="panel-table-wrap">
+    <table class="panel-table">
+      <thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Variants</th><th>Stock</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+      {% for p in products %}
+        <tr>
+          <td>{{ p.name }}</td>
+          <td>{{ p.category.name }}</td>
+          <td>₱{{ p.base_price|intcomma }}</td>
+          <td>{{ p.variant_count }}</td>
+          <td>{{ p.total_stock|default:0 }}</td>
+          <td>{% if p.is_published %}<span class="badge badge--ok">In shop</span>{% else %}<span class="badge badge--muted">Hidden</span>{% endif %}</td>
+          <td class="panel-table__actions">
+            {% if perms.catalog.change_product %}<a href="{% url 'staffpanel:product_edit' p.pk %}">Edit</a>{% endif %}
+            {% if p.is_published and p.slug %}<a href="{% url 'catalog:product_detail' p.slug %}">View</a>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p class="panel-intro">{% if q %}No products match “{{ q }}”.{% else %}No products yet — add your first one.{% endif %}</p>
+  {% endif %}
+</div>
+{% endblock %}

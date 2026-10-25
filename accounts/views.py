@@ -4,6 +4,7 @@ from django.contrib.auth.views import LoginView, LogoutView
 from django.shortcuts import redirect, render
 from django.contrib import messages
 from .forms import RegisterForm, ProfileForm
+from .roles import buyers_only
 
 
 def register(request):
@@ -25,6 +26,7 @@ def register(request):
 
 
 @login_required
+@buyers_only
 def dashboard(request):
     """Buyer account dashboard showing recent orders."""
     orders = request.user.orders.order_by('-created_at')[:20]
@@ -32,6 +34,7 @@ def dashboard(request):
 
 
 @login_required
+@buyers_only
 def profile_edit(request):
     """Edit saved delivery address and phone."""
     profile = request.user.profile

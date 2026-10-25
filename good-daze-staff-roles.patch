@@ -1,0 +1,1307 @@
+diff --git a/MEMORY.md b/MEMORY.md
+index e640d32..97df0c2 100644
+--- a/MEMORY.md
++++ b/MEMORY.md
+@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
+ - Current phase: Phase 1 MVP — ready for production deployment and client testing
+ - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
+-- Blocked by: None (all 85 tests pass; `manage.py check --deploy` clean for production with proper env vars)
++- Blocked by: None (all 120 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+ 
+ ## Decisions
+ 
+@@ -32,6 +32,12 @@ Update this after major decisions, completed phases, or bugs that future agents
+ 
+ ## Known Issues / Gotchas
+ 
++- **Roles:** staff (`is_staff`, incl. superusers) can NOT shop — `accounts.roles.buyers_only` guards cart/checkout/My Account (redirects to /manage/) and `process_checkout` raises for staff. Buyers can't enter /manage/ (403).
++- **/manage/ (`staffpanel` app)** = in-site product management (dashboard, product list, add/edit product + variants + photos in one form). Orders stay in Django admin. Permission-gated via `staff_required(perms)`.
++- Photo uploads: `ValidatedImageField` checks extension, 5 MB cap and file signature BEFORE the Cloudinary upload (upload happens at model save inside the transaction). Tests mock `cloudinary.uploader.upload`.
++- `cart/tests.py` has its own ROOT_URLCONF: any new namespace linked from base.html (now `staffpanel`) must be added there.
++- `python manage.py create_store_owner` makes a staff (non-superuser) account in the Store Staff group.
++
+ - **Sign Out is a POST form in the nav** (Django 5 LogoutView rejects GET). Staff/admin sessions end on browser close (`accounts/signals.py`); buyers stay logged in. Admin and storefront share one session cookie by design.
+ - **Checkout is idempotent via `Order.checkout_token`** (hidden form field). Never remove it from `checkout.html`.
+ - **Store Staff group** (`accounts/staff_group.py`) is rebuilt after every `migrate`; give the client Staff + this group, never Superuser.
+@@ -94,7 +100,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - [x] WhiteNoise for production static files
+ - [x] dj-database-url for PostgreSQL in production
+ - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
+-- [x] Full test coverage: 85 tests (accounts, cart, catalog, orders, storefront)
++- [x] Full test coverage: 120 tests (accounts, cart, catalog, orders, storefront)
+ - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
+ - [x] Sign Out in nav; staff sessions end on browser close
+ - [x] Product material/fit fields + display; category breadcrumb
+diff --git a/accounts/roles.py b/accounts/roles.py
+new file mode 100644
+index 0000000..2560e9f
+--- /dev/null
++++ b/accounts/roles.py
+@@ -0,0 +1,31 @@
++"""
++Account roles.
++
++* Buyer  = any logged-in account that is NOT staff. Can shop, check out, see "My Account".
++* Staff  = `is_staff` accounts (store owner / helpers). They run the store via /manage/ and
++           /admin/. They cannot place orders, so the store's own accounts never end up as
++           customers. To test checkout, staff should use a separate customer account.
++"""
++from functools import wraps
++
++from django.contrib import messages
++from django.shortcuts import redirect
++
++
++def is_staff_account(user):
++    return bool(getattr(user, 'is_authenticated', False) and user.is_staff)
++
++
++def buyers_only(view):
++    """Block staff accounts from buyer-only actions (cart, checkout, My Account)."""
++    @wraps(view)
++    def wrapper(request, *args, **kwargs):
++        if is_staff_account(request.user):
++            messages.warning(
++                request,
++                "Staff accounts can't place orders or use the cart. "
++                "Sign out and use a customer account to test the shopping experience.",
++            )
++            return redirect('staffpanel:dashboard')
++        return view(request, *args, **kwargs)
++    return wrapper
+diff --git a/accounts/views.py b/accounts/views.py
+index 751cfcc..7bd3a81 100644
+--- a/accounts/views.py
++++ b/accounts/views.py
+@@ -4,6 +4,7 @@ from django.contrib.auth.views import LoginView, LogoutView
+ from django.shortcuts import redirect, render
+ from django.contrib import messages
+ from .forms import RegisterForm, ProfileForm
++from .roles import buyers_only
+ 
+ 
+ def register(request):
+@@ -25,6 +26,7 @@ def register(request):
+ 
+ 
+ @login_required
++@buyers_only
+ def dashboard(request):
+     """Buyer account dashboard showing recent orders."""
+     orders = request.user.orders.order_by('-created_at')[:20]
+@@ -32,6 +34,7 @@ def dashboard(request):
+ 
+ 
+ @login_required
++@buyers_only
+ def profile_edit(request):
+     """Edit saved delivery address and phone."""
+     profile = request.user.profile
+diff --git a/cart/tests.py b/cart/tests.py
+index 02b18da..4772f19 100644
+--- a/cart/tests.py
++++ b/cart/tests.py
+@@ -15,6 +15,7 @@ urlpatterns = [
+     path('', include('catalog.urls')),
+     path('', include('orders.urls')),
+     path('accounts/', include('accounts.urls')),
++    path('manage/', include('staffpanel.urls')),
+     path('cart/', include('cart.urls')),
+ ]
+ 
+diff --git a/cart/views.py b/cart/views.py
+index 9e6da55..d110136 100644
+--- a/cart/views.py
++++ b/cart/views.py
+@@ -4,6 +4,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
+ from django.views.decorators.http import require_GET, require_POST
+ 
+ from catalog.models import ProductVariant
++from accounts.roles import buyers_only
+ from .cart import Cart
+ 
+ 
+@@ -20,6 +21,7 @@ def _redirect_back_or_cart(request):
+ 
+ 
+ @require_GET
++@buyers_only
+ def cart_detail(request):
+     """
+     Render cart items with quantities, prices, subtotals.
+@@ -73,6 +75,7 @@ def cart_detail(request):
+ 
+ 
+ @require_POST
++@buyers_only
+ def cart_add(request, variant_id):
+     """
+     Validate that variant exists, is active, and has sufficient stock.
+@@ -130,6 +133,7 @@ def cart_add(request, variant_id):
+ 
+ 
+ @require_POST
++@buyers_only
+ def cart_update(request, variant_id):
+     """
+     Get new quantity from POST data, validate stock, update cart,
+@@ -191,6 +195,7 @@ def cart_update(request, variant_id):
+ 
+ 
+ @require_POST
++@buyers_only
+ def cart_remove(request, variant_id):
+     """
+     Remove item from cart and redirect to cart detail.
+diff --git a/catalog/templates/catalog/product_detail.html b/catalog/templates/catalog/product_detail.html
+index aeadb38..da01b6b 100644
+--- a/catalog/templates/catalog/product_detail.html
++++ b/catalog/templates/catalog/product_detail.html
+@@ -85,7 +85,13 @@
+       <div id="stockStatus" class="stock-badge" style="display:none;"></div>
+ 
+       <!-- Quantity + Add to Cart -->
+-      <form id="addToCartForm" method="post" action="" style="display:none;">
++      {% if user.is_staff %}
++      <div class="alert alert--info" role="note">
++        You're signed in as store staff, so ordering is turned off for this account.
++        {% if perms.catalog.change_product %}<a href="{% url 'staffpanel:product_edit' product.pk %}" class="btn btn--primary btn--sm" style="margin-left:.5rem;">Edit this product</a>{% endif %}
++      </div>
++      {% endif %}
++      <form id="addToCartForm" method="post" action="" class="{% if user.is_staff %}staff-hidden{% endif %}" style="display:none;">
+         {% csrf_token %}
+         <div class="qty-add">
+           <label for="qtyInput" class="qty-add__label">Qty:</label>
+diff --git a/config/settings.py b/config/settings.py
+index e73a6f9..c37a6b2 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -27,6 +27,7 @@ INSTALLED_APPS = [
+     'orders',
+     'storefront',
+     'accounts',
++    'staffpanel',
+ ]
+ 
+ MIDDLEWARE = [
+diff --git a/config/urls.py b/config/urls.py
+index d327341..01d77a4 100644
+--- a/config/urls.py
++++ b/config/urls.py
+@@ -16,6 +16,7 @@ def robots_txt(request):
+     lines = [
+         "User-agent: *",
+         "Disallow: /admin/",
++        "Disallow: /manage/",
+         "Disallow: /checkout/",
+         "Disallow: /cart/",
+         "Disallow: /accounts/",
+@@ -27,6 +28,7 @@ def robots_txt(request):
+ urlpatterns = [
+     path('admin/', admin.site.urls),
+     path('accounts/', include('accounts.urls')),
++    path('manage/', include('staffpanel.urls')),
+     path('cart/', include('cart.urls')),
+     path('', include('orders.urls')),
+     path('', include('storefront.urls')),
+diff --git a/docs/ADMIN-GUIDE.md b/docs/ADMIN-GUIDE.md
+index ec15765..1cc82be 100644
+--- a/docs/ADMIN-GUIDE.md
++++ b/docs/ADMIN-GUIDE.md
+@@ -14,19 +14,26 @@ Admin address: **your-site-address/admin/**. Always click **Log out** (top right
+ 4. To cancel an order, set its **Order status** to *Cancelled* and Save (or use *Actions → Cancel selected orders*).
+    Stock is returned automatically, once.
+ 
+-## Products and stock
+-- **Admin → Products → Add product.** Fill in name, category, price, **Material** and **Fit notes**, then add one
+-  **variant** row per size/color (each with its own SKU and stock) and upload photos below. Tick **Is published** to show it.
+-- Quick stock changes: **Admin → Product variants** — edit the *Stock quantity* column and Save.
+-  Filter **Stock Level → Low Stock** to see what needs restocking.
+-- A product with *Is published* unticked is hidden from the shop (use it for upcoming drops).
++## Your account vs. customer accounts
++Your login is a **staff account**: it runs the store but **cannot shop** (no cart or checkout). After you sign in
++you land on **Manage Store**. To try the shopping experience yourself, sign out and register a separate customer account.
++
++## Products, photos and stock — Manage Store
++- **Manage Store → + Add product.** Fill in name, category, price, description, **Material** and **Fit notes**; add one row
++  per size/color under *Sizes, colors & stock* (leave SKU blank and it's generated); upload photos under *Photos*;
++  tick **Show in the shop** to publish. Photos must be JPG/PNG/WebP/GIF under 5 MB.
++- **Edit a product:** Manage Store → Products → *Edit* (also an **Edit this product** button on each product page while signed in).
++  Change details or price, update stock, replace or remove photos (the lowest *Order* number is the main photo), tick *Remove* to delete a size/color.
++- The **Dashboard** shows pending orders, payments to verify, low-stock and sold-out variants.
++- Untick **Show in the shop** to hide a product (e.g. an upcoming drop) without deleting it.
+ 
+ ## What the customer gets
+ Order reference (e.g. `GD-A3F2B91C`) on screen, plus an email if they entered one. They track the order with
+ reference + phone number.
+ 
+ ## Adding a helper (not a full admin)
+-Admin → Users → Add user → tick **Staff status** → under *Groups* pick **Store Staff** → Save. Do **not** tick
++Easiest: run `python manage.py create_store_owner --username NAME --email EMAIL` (it asks for a password).
++Or: Admin → Users → Add user → tick **Staff status** → under *Groups* pick **Store Staff** → Save. Do **not** tick
+ *Superuser*. Store Staff can manage products and update orders, but cannot delete orders or manage users.
+ 
+ ## If something looks wrong
+diff --git a/orders/services.py b/orders/services.py
+index b923c2b..3986c22 100644
+--- a/orders/services.py
++++ b/orders/services.py
+@@ -56,6 +56,10 @@ def process_checkout(request, form_data=None):
+     6. Clear the session cart
+     7. Return the created Order
+     """
++    user = getattr(request, 'user', None)
++    if user is not None and user.is_authenticated and user.is_staff:
++        raise ValueError("Staff accounts cannot place orders.")
++
+     cart = Cart(request)
+     if len(cart) == 0:
+         raise ValueError("Cannot process checkout: your cart is empty.")
+diff --git a/orders/views.py b/orders/views.py
+index 25fe193..3a3d046 100644
+--- a/orders/views.py
++++ b/orders/views.py
+@@ -8,6 +8,7 @@ from django.shortcuts import get_object_or_404, redirect, render
+ from django.urls import NoReverseMatch, reverse
+ from django.views.decorators.http import require_POST
+ 
++from accounts.roles import buyers_only
+ from .forms import CheckoutForm, OrderStatusLookupForm, PaymentReferenceForm
+ from .models import Order
+ from .services import process_checkout
+@@ -28,6 +29,7 @@ def get_cart_url():
+     return '/cart/'
+ 
+ 
++@buyers_only
+ def checkout(request):
+     """
+     Handle checkout view:
+diff --git a/staffpanel/__init__.py b/staffpanel/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/staffpanel/apps.py b/staffpanel/apps.py
+new file mode 100644
+index 0000000..f2207cc
+--- /dev/null
++++ b/staffpanel/apps.py
+@@ -0,0 +1,6 @@
++from django.apps import AppConfig
++
++
++class StaffpanelConfig(AppConfig):
++    default_auto_field = 'django.db.models.BigAutoField'
++    name = 'staffpanel'
+diff --git a/staffpanel/decorators.py b/staffpanel/decorators.py
+new file mode 100644
+index 0000000..ef838fb
+--- /dev/null
++++ b/staffpanel/decorators.py
+@@ -0,0 +1,22 @@
++from functools import wraps
++
++from django.contrib.auth.views import redirect_to_login
++from django.core.exceptions import PermissionDenied
++
++
++def staff_required(*perms):
++    """
++    Only active staff accounts holding every listed permission may use the view.
++    Anonymous visitors are sent to the login page; logged-in buyers get a 403.
++    """
++    def decorator(view):
++        @wraps(view)
++        def wrapper(request, *args, **kwargs):
++            user = request.user
++            if not user.is_authenticated:
++                return redirect_to_login(request.get_full_path())
++            if not (user.is_active and user.is_staff and user.has_perms(perms)):
++                raise PermissionDenied
++            return view(request, *args, **kwargs)
++        return wrapper
++    return decorator
+diff --git a/staffpanel/forms.py b/staffpanel/forms.py
+new file mode 100644
+index 0000000..69596f2
+--- /dev/null
++++ b/staffpanel/forms.py
+@@ -0,0 +1,121 @@
++from decimal import Decimal
++
++from cloudinary.forms import CloudinaryFileField
++from django import forms
++from django.forms import inlineformset_factory
++from django.utils.text import slugify
++
++from catalog.models import Category, Product, ProductImage, ProductVariant
++
++MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
++ALLOWED_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif')
++
++
++def _looks_like_image(head):
++    """Check the file's real signature; the browser-supplied content type can't be trusted."""
++    return (
++        head.startswith(b'\xff\xd8\xff')                      # JPEG
++        or head.startswith(b'\x89PNG\r\n\x1a\n')              # PNG
++        or head.startswith((b'GIF87a', b'GIF89a'))            # GIF
++        or (head[:4] == b'RIFF' and head[8:12] == b'WEBP')    # WebP
++    )
++
++
++class ValidatedImageField(CloudinaryFileField):
++    """Cloudinary upload field that rejects non-images and oversized files before uploading."""
++
++    def to_python(self, value):
++        value = forms.FileField.to_python(self, value)
++        if not value:
++            return None
++        name = (getattr(value, 'name', '') or '').lower()
++        if not name.endswith(ALLOWED_IMAGE_EXTENSIONS):
++            raise forms.ValidationError('Please upload a JPG, PNG, WebP or GIF image.')
++        if value.size > MAX_IMAGE_BYTES:
++            raise forms.ValidationError('That photo is too large. Please keep each photo under 5 MB.')
++        head = value.read(16)
++        value.seek(0)
++        if not _looks_like_image(head):
++            raise forms.ValidationError('That file is not a valid image.')
++        return super().to_python(value)
++
++
++class ProductForm(forms.ModelForm):
++    class Meta:
++        model = Product
++        fields = ('name', 'category', 'description', 'material', 'fit_notes', 'base_price', 'is_published')
++        labels = {'base_price': 'Price (₱)', 'is_published': 'Show in the shop (published)'}
++        widgets = {'description': forms.Textarea(attrs={'rows': 5})}
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        categories = Category.objects.filter(is_active=True)
++        if self.instance.pk and self.instance.category_id:
++            categories = Category.objects.filter(is_active=True) | Category.objects.filter(pk=self.instance.category_id)
++        self.fields['category'].queryset = categories.distinct()
++        self.fields['category'].empty_label = 'Choose a category'
++
++    def clean_base_price(self):
++        price = self.cleaned_data['base_price']
++        if price <= Decimal('0'):
++            raise forms.ValidationError('Price must be more than ₱0.')
++        return price
++
++    def save(self, commit=True):
++        product = super().save(commit=False)
++        if not product.slug:
++            base = slugify(product.name) or 'product'
++            slug, n = base, 2
++            while Product.objects.filter(slug=slug).exists():
++                slug = f'{base}-{n}'
++                n += 1
++            product.slug = slug
++        if commit:
++            product.save()
++        return product
++
++
++class VariantForm(forms.ModelForm):
++    class Meta:
++        model = ProductVariant
++        fields = ('sku', 'size', 'color', 'price_override', 'stock_quantity', 'is_active')
++        labels = {'price_override': 'Special price (₱)', 'stock_quantity': 'Stock'}
++
++    def __init__(self, *args, **kwargs):
++        super().__init__(*args, **kwargs)
++        self.fields['sku'].required = False  # generated automatically when left blank
++        self.fields['sku'].help_text = 'Leave blank to generate one.'
++
++    def clean_price_override(self):
++        price = self.cleaned_data.get('price_override')
++        if price is not None and price <= 0:
++            raise forms.ValidationError('Price must be more than ₱0 (or leave blank).')
++        return price
++
++
++def generate_sku(variant):
++    """e.g. LOGO-TEE-BLK-M, made unique with a numeric suffix if needed."""
++    parts = [variant.product.slug.upper()[:14], variant.color.upper()[:4], variant.size.upper()[:5]]
++    base = '-'.join(''.join(ch for ch in p if ch.isalnum() or ch == '-') for p in parts if p)[:44]
++    sku, n = base, 2
++    while ProductVariant.objects.filter(sku=sku).exclude(pk=variant.pk).exists():
++        sku = f'{base}-{n}'
++        n += 1
++    return sku
++
++
++class ImageForm(forms.ModelForm):
++    image = ValidatedImageField(autosave=False, label='Photo', options={'type': 'upload', 'resource_type': 'image'})
++
++    class Meta:
++        model = ProductImage
++        fields = ('image', 'alt_text', 'sort_order')
++        labels = {'alt_text': 'Describe the photo', 'sort_order': 'Order (0 = main photo)'}
++
++
++def variant_formset_class(extra):
++    return inlineformset_factory(Product, ProductVariant, form=VariantForm, extra=extra, can_delete=True)
++
++
++def image_formset_class(extra):
++    return inlineformset_factory(Product, ProductImage, form=ImageForm, extra=extra, can_delete=True)
+diff --git a/staffpanel/management/__init__.py b/staffpanel/management/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/staffpanel/management/commands/__init__.py b/staffpanel/management/commands/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/staffpanel/management/commands/create_store_owner.py b/staffpanel/management/commands/create_store_owner.py
+new file mode 100644
+index 0000000..765ab3e
+--- /dev/null
++++ b/staffpanel/management/commands/create_store_owner.py
+@@ -0,0 +1,35 @@
++import getpass
++
++from django.conf import settings
++from django.contrib.auth import get_user_model
++from django.core.management.base import BaseCommand, CommandError
++
++from accounts.staff_group import ensure_store_staff_group
++
++
++class Command(BaseCommand):
++    help = ('Create a store owner/staff account: staff status + the limited "Store Staff" group, '
++            'NOT a superuser. Staff accounts manage the store but cannot place orders.')
++
++    def add_arguments(self, parser):
++        parser.add_argument('--username', required=True)
++        parser.add_argument('--email', required=True)
++        parser.add_argument('--password', help='Omit to be prompted (recommended).')
++
++    def handle(self, *args, **opts):
++        User = get_user_model()
++        password = opts['password'] or getpass.getpass('Password: ')
++        if len(password) < 8:
++            raise CommandError('Password must be at least 8 characters.')
++        group = ensure_store_staff_group()
++        user, created = User.objects.get_or_create(
++            username=opts['username'], defaults={'email': opts['email']})
++        user.email = opts['email']
++        user.is_staff = True
++        user.is_superuser = False
++        user.set_password(password)
++        user.save()
++        user.groups.add(group)
++        self.stdout.write(self.style.SUCCESS(
++            f'{"Created" if created else "Updated"} staff account "{user.username}" in group '
++            f'"{settings.STORE_STAFF_GROUP}" (not a superuser).'))
+diff --git a/staffpanel/templates/staffpanel/_field.html b/staffpanel/templates/staffpanel/_field.html
+new file mode 100644
+index 0000000..185caa2
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/_field.html
+@@ -0,0 +1,6 @@
++<div class="form-group">
++  <label for="{{ field.id_for_label }}">{{ field.label }}</label>
++  {{ field }}
++  {% if field.help_text %}<small class="panel-help">{{ field.help_text }}</small>{% endif %}
++  {% for error in field.errors %}<p class="panel-error">{{ error }}</p>{% endfor %}
++</div>
+diff --git a/staffpanel/templates/staffpanel/_nav.html b/staffpanel/templates/staffpanel/_nav.html
+new file mode 100644
+index 0000000..f31a399
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/_nav.html
+@@ -0,0 +1,7 @@
++<nav class="panel-nav" aria-label="Store management">
++  <a href="{% url 'staffpanel:dashboard' %}" class="panel-nav__link {% if panel_active == 'dashboard' %}panel-nav__link--active{% endif %}">Dashboard</a>
++  {% if perms.catalog.view_product %}<a href="{% url 'staffpanel:product_list' %}" class="panel-nav__link {% if panel_active == 'products' %}panel-nav__link--active{% endif %}">Products</a>{% endif %}
++  {% if perms.catalog.add_product %}<a href="{% url 'staffpanel:product_create' %}" class="panel-nav__link {% if panel_active == 'new' %}panel-nav__link--active{% endif %}">+ Add product</a>{% endif %}
++  {% if perms.orders.view_order %}<a href="{% url 'admin:orders_order_changelist' %}" class="panel-nav__link">Orders ↗</a>{% endif %}
++  <a href="{% url 'admin:index' %}" class="panel-nav__link">Advanced settings ↗</a>
++</nav>
+diff --git a/staffpanel/templates/staffpanel/dashboard.html b/staffpanel/templates/staffpanel/dashboard.html
+new file mode 100644
+index 0000000..73343f4
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/dashboard.html
+@@ -0,0 +1,53 @@
++{% extends 'base.html' %}
++{% load humanize %}
++{% block title %}Manage Store – Good Daze{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Manage Store</h1>
++  <p class="panel-intro">Signed in as <strong>{{ request.user.get_username }}</strong> (staff). Staff accounts run the store; they can't place orders.</p>
++  {% include 'staffpanel/_nav.html' with panel_active='dashboard' %}
++
++  <div class="panel-stats">
++    <a class="stat-card" href="{% if perms.orders.view_order %}{% url 'admin:orders_order_changelist' %}?order_status__exact=pending{% else %}#{% endif %}">
++      <span class="stat-card__num">{{ pending_orders }}</span><span class="stat-card__label">Pending orders</span>
++    </a>
++    <a class="stat-card {% if awaiting_payment %}stat-card--alert{% endif %}" href="{% if perms.orders.view_order %}{% url 'admin:orders_order_changelist' %}?payment_status__exact=awaiting_verification{% else %}#{% endif %}">
++      <span class="stat-card__num">{{ awaiting_payment }}</span><span class="stat-card__label">Payments to verify</span>
++    </a>
++    <a class="stat-card {% if low_stock %}stat-card--warn{% endif %}" href="{% url 'staffpanel:product_list' %}">
++      <span class="stat-card__num">{{ low_stock }}</span><span class="stat-card__label">Low stock (≤ {{ low_stock_threshold }})</span>
++    </a>
++    <a class="stat-card {% if out_of_stock %}stat-card--alert{% endif %}" href="{% url 'staffpanel:product_list' %}">
++      <span class="stat-card__num">{{ out_of_stock }}</span><span class="stat-card__label">Sold-out variants</span>
++    </a>
++    <div class="stat-card"><span class="stat-card__num">{{ published_products }}</span><span class="stat-card__label">Products in shop</span></div>
++    <div class="stat-card"><span class="stat-card__num">{{ draft_products }}</span><span class="stat-card__label">Hidden drafts</span></div>
++  </div>
++
++  {% if perms.orders.view_order %}
++  <h2 class="panel-heading">Recent orders</h2>
++  {% if recent_orders %}
++  <div class="panel-table-wrap">
++    <table class="panel-table">
++      <thead><tr><th>Reference</th><th>Customer</th><th>Total</th><th>Payment</th><th>Status</th><th>Placed</th></tr></thead>
++      <tbody>
++      {% for order in recent_orders %}
++        <tr>
++          <td><a href="{% url 'admin:orders_order_change' order.pk %}">{{ order.reference_number }}</a></td>
++          <td>{{ order.customer_name }}</td>
++          <td>₱{{ order.total_amount|intcomma }}</td>
++          <td>{{ order.get_payment_status_display }}</td>
++          <td>{{ order.get_order_status_display }}</td>
++          <td>{{ order.created_at|naturaltime }}</td>
++        </tr>
++      {% endfor %}
++      </tbody>
++    </table>
++  </div>
++  <p><a href="{% url 'admin:orders_order_changelist' %}">All orders →</a> (open an order to verify payment and mark it paid or shipped)</p>
++  {% else %}
++  <p class="panel-intro">No orders yet.</p>
++  {% endif %}
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/product_form.html b/staffpanel/templates/staffpanel/product_form.html
+new file mode 100644
+index 0000000..2c0ee3c
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/product_form.html
+@@ -0,0 +1,79 @@
++{% extends 'base.html' %}
++{% block title %}{% if creating %}Add product{% else %}Edit {{ product.name }}{% endif %} – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">{% if creating %}Add product{% else %}Edit product{% endif %}</h1>
++  {% include 'staffpanel/_nav.html' with panel_active=creating|yesno:'new,products' %}
++
++  <form method="post" enctype="multipart/form-data" class="panel-form" novalidate>
++    {% csrf_token %}
++    {% if form.non_field_errors %}<div class="alert alert--error">{% for e in form.non_field_errors %}<p>{{ e }}</p>{% endfor %}</div>{% endif %}
++
++    <section class="panel-card">
++      <h2 class="panel-heading">1. Details</h2>
++      {% include 'staffpanel/_field.html' with field=form.name %}
++      {% include 'staffpanel/_field.html' with field=form.category %}
++      {% include 'staffpanel/_field.html' with field=form.base_price %}
++      {% include 'staffpanel/_field.html' with field=form.description %}
++      <div class="panel-row">
++        {% include 'staffpanel/_field.html' with field=form.material %}
++        {% include 'staffpanel/_field.html' with field=form.fit_notes %}
++      </div>
++      <div class="form-group panel-check">
++        <label><input type="checkbox" name="{{ form.is_published.html_name }}" {% if form.is_published.value %}checked{% endif %} /> {{ form.is_published.label }}</label>
++        <small class="panel-help">Untick to keep it hidden (e.g. an upcoming drop).</small>
++      </div>
++    </section>
++
++    <section class="panel-card">
++      <h2 class="panel-heading">2. Sizes, colors &amp; stock</h2>
++      <p class="panel-help">One row per size/color. Customers can only buy variants that are active and in stock. Tick “Remove” to delete a row.</p>
++      {{ variants.management_form }}
++      {% if variants.non_form_errors %}<p class="panel-error">{{ variants.non_form_errors }}</p>{% endif %}
++      <div class="panel-table-wrap">
++        <table class="panel-table panel-table--form">
++          <thead><tr><th>Size</th><th>Color</th><th>Stock</th><th>Special price (₱)</th><th>SKU</th><th>Active</th><th>Remove</th></tr></thead>
++          <tbody>
++          {% for vf in variants %}
++            <tr>
++              <td>{{ vf.id }}{{ vf.size }}{% for e in vf.size.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
++              <td>{{ vf.color }}{% for e in vf.color.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
++              <td>{{ vf.stock_quantity }}{% for e in vf.stock_quantity.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
++              <td>{{ vf.price_override }}{% for e in vf.price_override.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
++              <td>{{ vf.sku }}{% for e in vf.sku.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}{% for e in vf.non_field_errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</td>
++              <td>{{ vf.is_active }}</td>
++              <td>{% if vf.instance.pk %}{{ vf.DELETE }}{% endif %}</td>
++            </tr>
++          {% endfor %}
++          </tbody>
++        </table>
++      </div>
++    </section>
++
++    <section class="panel-card">
++      <h2 class="panel-heading">3. Photos</h2>
++      <p class="panel-help">JPG, PNG, WebP or GIF, up to 5 MB each. The photo with the lowest order number is the main photo. To replace a photo, upload a new one in its box.</p>
++      {{ images.management_form }}
++      {% if images.non_form_errors %}<p class="panel-error">{{ images.non_form_errors }}</p>{% endif %}
++      <div class="photo-grid">
++        {% for imf in images %}
++          <div class="photo-card">
++            {{ imf.id }}
++            {% if imf.instance.pk %}<img src="{{ imf.instance.image.url }}" alt="{{ imf.instance.alt_text }}" class="photo-card__thumb" loading="lazy" />{% else %}<div class="photo-card__thumb photo-card__thumb--empty">New photo</div>{% endif %}
++            <div class="form-group"><label for="{{ imf.image.id_for_label }}">{% if imf.instance.pk %}Replace photo{% else %}Photo{% endif %}</label>{{ imf.image }}{% for e in imf.image.errors %}<p class="panel-error">{{ e }}</p>{% endfor %}</div>
++            <div class="form-group"><label for="{{ imf.alt_text.id_for_label }}">{{ imf.alt_text.label }}</label>{{ imf.alt_text }}</div>
++            <div class="form-group"><label for="{{ imf.sort_order.id_for_label }}">{{ imf.sort_order.label }}</label>{{ imf.sort_order }}</div>
++            {% if imf.instance.pk %}<label class="panel-remove">{{ imf.DELETE }} Remove this photo</label>{% endif %}
++          </div>
++        {% endfor %}
++      </div>
++    </section>
++
++    <div class="panel-actions">
++      <button type="submit" class="btn btn--primary">{% if creating %}Create product{% else %}Save changes{% endif %}</button>
++      <a href="{% url 'staffpanel:product_list' %}" class="btn btn--secondary">Cancel</a>
++      {% if product and product.is_published %}<a href="{% url 'catalog:product_detail' product.slug %}" class="btn btn--secondary">View in shop</a>{% endif %}
++    </div>
++  </form>
++</div>
++{% endblock %}
+diff --git a/staffpanel/templates/staffpanel/product_list.html b/staffpanel/templates/staffpanel/product_list.html
+new file mode 100644
+index 0000000..8680793
+--- /dev/null
++++ b/staffpanel/templates/staffpanel/product_list.html
+@@ -0,0 +1,41 @@
++{% extends 'base.html' %}
++{% load humanize %}
++{% block title %}Products – Manage Store{% endblock %}
++{% block content %}
++<div class="panel">
++  <h1 class="page-title">Products</h1>
++  {% include 'staffpanel/_nav.html' with panel_active='products' %}
++
++  <form method="get" class="panel-search">
++    <input type="search" name="q" value="{{ q }}" placeholder="Search by name or category" aria-label="Search products" class="form-input" />
++    <button type="submit" class="btn btn--secondary btn--sm">Search</button>
++    {% if perms.catalog.add_product %}<a href="{% url 'staffpanel:product_create' %}" class="btn btn--primary btn--sm">+ Add product</a>{% endif %}
++  </form>
++
++  {% if products %}
++  <div class="panel-table-wrap">
++    <table class="panel-table">
++      <thead><tr><th>Product</th><th>Category</th><th>Price</th><th>Variants</th><th>Stock</th><th>Status</th><th></th></tr></thead>
++      <tbody>
++      {% for p in products %}
++        <tr>
++          <td>{{ p.name }}</td>
++          <td>{{ p.category.name }}</td>
++          <td>₱{{ p.base_price|intcomma }}</td>
++          <td>{{ p.variant_count }}</td>
++          <td>{{ p.total_stock|default:0 }}</td>
++          <td>{% if p.is_published %}<span class="badge badge--ok">In shop</span>{% else %}<span class="badge badge--muted">Hidden</span>{% endif %}</td>
++          <td class="panel-table__actions">
++            {% if perms.catalog.change_product %}<a href="{% url 'staffpanel:product_edit' p.pk %}">Edit</a>{% endif %}
++            {% if p.is_published %}<a href="{% url 'catalog:product_detail' p.slug %}">View</a>{% endif %}
++          </td>
++        </tr>
++      {% endfor %}
++      </tbody>
++    </table>
++  </div>
++  {% else %}
++  <p class="panel-intro">{% if q %}No products match “{{ q }}”.{% else %}No products yet — add your first one.{% endif %}</p>
++  {% endif %}
++</div>
++{% endblock %}
+diff --git a/staffpanel/tests.py b/staffpanel/tests.py
+new file mode 100644
+index 0000000..5d320fd
+--- /dev/null
++++ b/staffpanel/tests.py
+@@ -0,0 +1,362 @@
++from decimal import Decimal
++from io import StringIO
++from unittest import mock
++
++import cloudinary
++from django.contrib.auth.models import Group, Permission, User
++from django.core.files.uploadedfile import SimpleUploadedFile
++from django.core.management import call_command
++from django.test import TestCase
++from django.urls import reverse
++
++from catalog.models import Category, Product, ProductImage, ProductVariant
++from orders.models import Order
++from orders.services import process_checkout
++
++PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
++
++
++def png(name='shirt.png', content=PNG):
++    return SimpleUploadedFile(name, content, content_type='image/png')
++
++
++class PanelTestBase(TestCase):
++    def setUp(self):
++        cloudinary.config(cloud_name='demo')
++        self.cat = Category.objects.create(name='Tees', slug='tees')
++        self.product = Product.objects.create(
++            category=self.cat, name='Logo Tee', slug='logo-tee', base_price=Decimal('599'), is_published=True)
++        self.variant = ProductVariant.objects.create(
++            product=self.product, sku='LT-M-BLK', size='M', color='Black', stock_quantity=5)
++        self.staff = User.objects.create_user('owner', 'o@example.com', 'pw12345!', is_staff=True)
++        self.staff.groups.add(Group.objects.get(name='Store Staff'))
++        self.buyer = User.objects.create_user('buyer', 'b@example.com', 'pw12345!')
++
++    def post_data(self, **overrides):
++        """A complete valid POST for the product form (1 existing variant, no photos)."""
++        data = {
++            'name': 'Logo Tee', 'category': self.cat.pk, 'base_price': '599.00', 'description': 'd',
++            'material': '', 'fit_notes': '', 'is_published': 'on',
++            'variants-TOTAL_FORMS': '2', 'variants-INITIAL_FORMS': '1', 'variants-MIN_NUM_FORMS': '0', 'variants-MAX_NUM_FORMS': '1000',
++            'variants-0-id': self.variant.pk, 'variants-0-product': self.product.pk, 'variants-0-sku': 'LT-M-BLK',
++            'variants-0-size': 'M', 'variants-0-color': 'Black', 'variants-0-price_override': '',
++            'variants-0-stock_quantity': '5', 'variants-0-is_active': 'on',
++            'variants-1-id': '', 'variants-1-product': self.product.pk, 'variants-1-sku': '', 'variants-1-size': '',
++            'variants-1-color': '', 'variants-1-price_override': '', 'variants-1-stock_quantity': '0', 'variants-1-is_active': 'on',
++            'images-TOTAL_FORMS': '0', 'images-INITIAL_FORMS': '0', 'images-MIN_NUM_FORMS': '0', 'images-MAX_NUM_FORMS': '1000',
++        }
++        data.update(overrides)
++        return data
++
++
++class RoleSeparationTests(PanelTestBase):
++    def test_staff_cannot_add_to_cart(self):
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('cart:cart_add', args=[self.variant.pk]), {'quantity': 1})
++        self.assertRedirects(resp, reverse('staffpanel:dashboard'), fetch_redirect_response=False)
++        self.assertEqual(self.client.session.get('cart', {}), {})
++
++    def test_staff_cannot_open_checkout_or_cart(self):
++        self.client.force_login(self.staff)
++        for name in ('orders:checkout', 'cart:cart_detail'):
++            self.assertRedirects(self.client.get(reverse(name)), reverse('staffpanel:dashboard'),
++                                 fetch_redirect_response=False)
++        self.assertEqual(Order.objects.count(), 0)
++
++    def test_checkout_service_refuses_staff_even_if_view_is_bypassed(self):
++        request = mock.Mock(user=self.staff, session={'cart': {str(self.variant.pk): 1}})
++        with self.assertRaises(ValueError):
++            process_checkout(request, form_data={})
++
++    def test_superuser_is_also_barred_from_ordering(self):
++        boss = User.objects.create_superuser('boss', 'boss@example.com', 'pw12345!')
++        self.client.force_login(boss)
++        self.assertEqual(self.client.get(reverse('orders:checkout')).status_code, 302)
++
++    def test_buyer_can_still_use_cart(self):
++        self.client.force_login(self.buyer)
++        self.client.post(reverse('cart:cart_add', args=[self.variant.pk]), {'quantity': 1})
++        self.assertTrue(self.client.session.get('cart'))
++        self.assertEqual(self.client.get(reverse('cart:cart_detail')).status_code, 200)
++
++    def test_buyer_account_page_redirects_staff_to_manage(self):
++        self.client.force_login(self.staff)
++        self.assertRedirects(self.client.get(reverse('accounts:dashboard')), reverse('staffpanel:dashboard'),
++                             fetch_redirect_response=False)
++
++    def test_staff_login_lands_on_manage_dashboard(self):
++        resp = self.client.post(reverse('accounts:login'), {'username': 'owner', 'password': 'pw12345!'}, follow=True)
++        self.assertEqual(resp.redirect_chain[-1][0], reverse('staffpanel:dashboard'))
++
++    def test_nav_differs_by_role(self):
++        self.client.force_login(self.staff)
++        home = self.client.get(reverse('storefront:home'))
++        self.assertContains(home, 'Manage Store')
++        self.assertNotContains(home, 'site-nav__cart')
++        self.client.force_login(self.buyer)
++        home = self.client.get(reverse('storefront:home'))
++        self.assertNotContains(home, 'Manage Store')
++        self.assertContains(home, 'site-nav__cart')
++
++    def test_product_page_shows_edit_link_to_staff_only(self):
++        url = reverse('catalog:product_detail', args=[self.product.slug])
++        edit_url = reverse('staffpanel:product_edit', args=[self.product.pk])
++        self.client.force_login(self.staff)
++        page = self.client.get(url)
++        self.assertContains(page, edit_url)
++        self.assertContains(page, 'ordering is turned off')
++        self.client.force_login(self.buyer)
++        self.assertNotContains(self.client.get(url), edit_url)
++
++
++class AccessControlTests(PanelTestBase):
++    URLS = ('staffpanel:dashboard', 'staffpanel:product_list', 'staffpanel:product_create')
++
++    def test_anonymous_is_sent_to_login(self):
++        for name in self.URLS:
++            resp = self.client.get(reverse(name))
++            self.assertEqual(resp.status_code, 302)
++            self.assertIn('/accounts/login/', resp['Location'])
++
++    def test_buyers_get_403(self):
++        self.client.force_login(self.buyer)
++        for name in self.URLS + ('staffpanel:product_edit',):
++            url = reverse(name, args=[self.product.pk]) if name.endswith('edit') else reverse(name)
++            self.assertEqual(self.client.get(url).status_code, 403, name)
++
++    def test_staff_without_product_permissions_gets_403(self):
++        weak = User.objects.create_user('weak', 'w@example.com', 'pw12345!', is_staff=True)
++        self.client.force_login(weak)
++        self.assertEqual(self.client.get(reverse('staffpanel:dashboard')).status_code, 200)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_create')).status_code, 403)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_edit', args=[self.product.pk])).status_code, 403)
++
++    def test_store_staff_group_can_use_every_page(self):
++        self.client.force_login(self.staff)
++        for name in self.URLS:
++            self.assertEqual(self.client.get(reverse(name)).status_code, 200, name)
++        self.assertEqual(self.client.get(reverse('staffpanel:product_edit', args=[self.product.pk])).status_code, 200)
++
++
++class DashboardAndListTests(PanelTestBase):
++    def test_dashboard_counts(self):
++        ProductVariant.objects.create(product=self.product, sku='LT-L', size='L', stock_quantity=0)
++        ProductVariant.objects.create(product=self.product, sku='LT-S', size='S', stock_quantity=2)
++        Product.objects.create(category=self.cat, name='Draft', slug='draft', base_price=1, is_published=False)
++        Order.objects.create(customer_name='A', customer_phone='09171234567', total_amount=100,
++                             payment_method='gcash', payment_status='awaiting_verification')
++        self.client.force_login(self.staff)
++        ctx = self.client.get(reverse('staffpanel:dashboard')).context
++        self.assertEqual(ctx['pending_orders'], 1)
++        self.assertEqual(ctx['awaiting_payment'], 1)
++        self.assertEqual(ctx['low_stock'], 1)
++        self.assertEqual(ctx['out_of_stock'], 1)
++        self.assertEqual(ctx['draft_products'], 1)
++
++    def test_product_list_shows_stock_and_search_filters(self):
++        Product.objects.create(category=self.cat, name='Zip Hoodie', slug='zip', base_price=1000)
++        self.client.force_login(self.staff)
++        page = self.client.get(reverse('staffpanel:product_list'))
++        self.assertContains(page, 'Logo Tee')
++        self.assertContains(page, 'Zip Hoodie')
++        found = self.client.get(reverse('staffpanel:product_list'), {'q': 'hoodie'})
++        self.assertContains(found, 'Zip Hoodie')
++        self.assertNotContains(found, 'Logo Tee')
++
++
++class CreateProductTests(PanelTestBase):
++    def create_data(self, **overrides):
++        data = {
++            'name': 'Sunset Tee', 'category': self.cat.pk, 'base_price': '649', 'description': 'Nice',
++            'material': '100% cotton', 'fit_notes': 'Oversized', 'is_published': 'on',
++            'variants-TOTAL_FORMS': '3', 'variants-INITIAL_FORMS': '0', 'variants-MIN_NUM_FORMS': '0', 'variants-MAX_NUM_FORMS': '1000',
++            'images-TOTAL_FORMS': '0', 'images-INITIAL_FORMS': '0', 'images-MIN_NUM_FORMS': '0', 'images-MAX_NUM_FORMS': '1000',
++        }
++        for i, (size, color, stock) in enumerate([('S', 'Gray', '4'), ('M', 'Gray', '6'), ('', '', '0')]):
++            data.update({f'variants-{i}-sku': '', f'variants-{i}-size': size, f'variants-{i}-color': color,
++                         f'variants-{i}-stock_quantity': stock, f'variants-{i}-price_override': '',
++                         f'variants-{i}-is_active': 'on', f'variants-{i}-id': '', f'variants-{i}-product': ''})
++        data.update(overrides)
++        return data
++
++    def test_create_product_with_variants_generates_slug_and_skus(self):
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('staffpanel:product_create'), self.create_data())
++        product = Product.objects.get(name='Sunset Tee')
++        self.assertRedirects(resp, reverse('staffpanel:product_edit', args=[product.pk]))
++        self.assertEqual(product.slug, 'sunset-tee')
++        self.assertEqual(product.material, '100% cotton')
++        skus = set(product.variants.values_list('sku', flat=True))
++        self.assertEqual(len(skus), 2)
++        self.assertTrue(all(s.startswith('SUNSET-TEE-GRAY-') for s in skus))
++
++    def test_same_name_gets_unique_slug(self):
++        self.client.force_login(self.staff)
++        self.client.post(reverse('staffpanel:product_create'), self.create_data(name='Logo Tee'))
++        self.assertTrue(Product.objects.filter(slug='logo-tee-2').exists())
++
++    def test_created_published_product_appears_in_shop(self):
++        self.client.force_login(self.staff)
++        self.client.post(reverse('staffpanel:product_create'), self.create_data())
++        self.client.logout()
++        self.assertContains(self.client.get(reverse('catalog:product_list')), 'Sunset Tee')
++
++    def test_unpublished_product_stays_hidden(self):
++        data = self.create_data()
++        del data['is_published']
++        self.client.force_login(self.staff)
++        self.client.post(reverse('staffpanel:product_create'), data)
++        self.client.logout()
++        self.assertNotContains(self.client.get(reverse('catalog:product_list')), 'Sunset Tee')
++
++    def test_invalid_price_is_rejected_and_nothing_saved(self):
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('staffpanel:product_create'), self.create_data(base_price='0'))
++        self.assertEqual(resp.status_code, 200)
++        self.assertContains(resp, 'more than ₱0')
++        self.assertFalse(Product.objects.filter(name='Sunset Tee').exists())
++
++    def test_duplicate_size_and_color_shows_friendly_error(self):
++        data = self.create_data()
++        data.update({'variants-1-size': 'S', 'variants-1-color': 'Gray'})
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('staffpanel:product_create'), data)
++        self.assertEqual(resp.status_code, 200)
++        self.assertFalse(Product.objects.filter(name='Sunset Tee').exists())
++
++    def test_warns_when_published_without_stock(self):
++        data = self.create_data()
++        data.update({'variants-0-stock_quantity': '0', 'variants-1-stock_quantity': '0'})
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('staffpanel:product_create'), data, follow=True)
++        self.assertContains(resp, 'no variant in stock')
++
++
++class EditProductTests(PanelTestBase):
++    def test_edit_details_price_and_stock(self):
++        self.client.force_login(self.staff)
++        data = self.post_data(name='Logo Tee v2', base_price='699.00', material='Heavy cotton')
++        data['variants-0-stock_quantity'] = '12'
++        self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
++        self.product.refresh_from_db()
++        self.variant.refresh_from_db()
++        self.assertEqual(self.product.name, 'Logo Tee v2')
++        self.assertEqual(self.product.slug, 'logo-tee')  # URL stays stable
++        self.assertEqual(self.product.base_price, Decimal('699.00'))
++        self.assertEqual(self.product.material, 'Heavy cotton')
++        self.assertEqual(self.variant.stock_quantity, 12)
++
++    def test_add_variant_while_editing(self):
++        self.client.force_login(self.staff)
++        data = self.post_data()
++        data.update({'variants-1-size': 'XL', 'variants-1-color': 'Black', 'variants-1-stock_quantity': '3'})
++        self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
++        self.assertTrue(self.product.variants.filter(size='XL', color='Black', stock_quantity=3).exists())
++
++    def test_remove_variant(self):
++        self.client.force_login(self.staff)
++        self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]),
++                         self.post_data(**{'variants-0-DELETE': 'on'}))
++        self.assertFalse(ProductVariant.objects.filter(pk=self.variant.pk).exists())
++
++    def test_unpublish_hides_product_from_shop(self):
++        self.client.force_login(self.staff)
++        data = self.post_data()
++        del data['is_published']
++        self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
++        self.client.logout()
++        self.assertEqual(self.client.get(reverse('catalog:product_detail', args=[self.product.slug])).status_code, 404)
++
++    def test_buyer_cannot_post_edits(self):
++        self.client.force_login(self.buyer)
++        resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.post_data(name='Hacked'))
++        self.assertEqual(resp.status_code, 403)
++        self.product.refresh_from_db()
++        self.assertEqual(self.product.name, 'Logo Tee')
++
++
++class PhotoUploadTests(PanelTestBase):
++    def image_data(self, upload, **extra):
++        data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-0-id': '', 'images-0-product': self.product.pk,
++                                 'images-0-alt_text': 'Front view', 'images-0-sort_order': '0'})
++        data['images-0-image'] = upload
++        data.update(extra)
++        return data
++
++    def fake_upload(self, *args, **kwargs):
++        # Shape of Cloudinary's real API response; the library turns it into a resource
++        return {'public_id': 'uploaded/tee-front', 'version': 1, 'format': 'png',
++                'type': 'upload', 'resource_type': 'image', 'width': 800, 'height': 800}
++
++    def test_valid_photo_is_uploaded_and_saved(self):
++        self.client.force_login(self.staff)
++        with mock.patch('cloudinary.uploader.upload', side_effect=self.fake_upload) as upload:
++            self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(png()))
++        self.assertEqual(upload.call_count, 1)
++        image = self.product.images.get()
++        self.assertEqual(image.alt_text, 'Front view')
++        self.assertEqual(image.image.public_id, 'uploaded/tee-front')
++        self.assertIn('uploaded/tee-front', image.image.url)
++
++    def test_non_image_is_rejected_before_upload(self):
++        self.client.force_login(self.staff)
++        bad = SimpleUploadedFile('virus.png', b'MZ not an image at all', content_type='image/png')
++        with mock.patch('cloudinary.uploader.upload') as upload:
++            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(bad))
++        self.assertContains(resp, 'not a valid image')
++        upload.assert_not_called()
++        self.assertEqual(self.product.images.count(), 0)
++
++    def test_wrong_extension_is_rejected(self):
++        self.client.force_login(self.staff)
++        bad = SimpleUploadedFile('notes.pdf', PNG, content_type='application/pdf')
++        with mock.patch('cloudinary.uploader.upload') as upload:
++            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(bad))
++        self.assertContains(resp, 'JPG, PNG, WebP or GIF')
++        upload.assert_not_called()
++
++    def test_oversized_photo_is_rejected(self):
++        self.client.force_login(self.staff)
++        big = SimpleUploadedFile('big.png', PNG + b'\x00' * (5 * 1024 * 1024), content_type='image/png')
++        with mock.patch('cloudinary.uploader.upload') as upload:
++            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(big))
++        self.assertContains(resp, 'under 5 MB')
++        upload.assert_not_called()
++
++    def test_upload_failure_saves_nothing(self):
++        from cloudinary.exceptions import Error
++        self.client.force_login(self.staff)
++        with mock.patch('cloudinary.uploader.upload', side_effect=Error('boom')):
++            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]),
++                                    self.image_data(png(), name='Should Not Save'))
++        self.assertContains(resp, 'Photo upload failed')
++        self.product.refresh_from_db()
++        self.assertEqual(self.product.name, 'Logo Tee')
++
++    def test_existing_photo_can_be_removed_and_page_lists_it(self):
++        image = ProductImage.objects.create(product=self.product, image='sample/front', alt_text='Front')
++        self.client.force_login(self.staff)
++        page = self.client.get(reverse('staffpanel:product_edit', args=[self.product.pk]))
++        self.assertContains(page, 'sample/front')
++        data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-INITIAL_FORMS': '1', 'images-0-id': image.pk,
++                                 'images-0-product': self.product.pk, 'images-0-alt_text': 'Front',
++                                 'images-0-sort_order': '0', 'images-0-DELETE': 'on'})
++        self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
++        self.assertEqual(self.product.images.count(), 0)
++
++
++class CreateStoreOwnerCommandTests(TestCase):
++    def test_creates_limited_staff_account(self):
++        call_command('create_store_owner', username='ate', email='ate@example.com', password='longenough1', stdout=StringIO())
++        user = User.objects.get(username='ate')
++        self.assertTrue(user.is_staff)
++        self.assertFalse(user.is_superuser)
++        self.assertTrue(user.groups.filter(name='Store Staff').exists())
++        self.assertTrue(user.has_perm('catalog.add_product'))
++        self.assertFalse(user.has_perm('auth.delete_user'))
++        self.assertFalse(user.has_perm('orders.delete_order'))
++
++    def test_rejects_short_password(self):
++        from django.core.management.base import CommandError
++        with self.assertRaises(CommandError):
++            call_command('create_store_owner', username='x', email='x@example.com', password='short')
+diff --git a/staffpanel/urls.py b/staffpanel/urls.py
+new file mode 100644
+index 0000000..f9f2ff1
+--- /dev/null
++++ b/staffpanel/urls.py
+@@ -0,0 +1,12 @@
++from django.urls import path
++
++from . import views
++
++app_name = 'staffpanel'
++
++urlpatterns = [
++    path('', views.dashboard, name='dashboard'),
++    path('products/', views.product_list, name='product_list'),
++    path('products/new/', views.product_create, name='product_create'),
++    path('products/<int:pk>/', views.product_edit, name='product_edit'),
++]
+diff --git a/staffpanel/views.py b/staffpanel/views.py
+new file mode 100644
+index 0000000..1185728
+--- /dev/null
++++ b/staffpanel/views.py
+@@ -0,0 +1,107 @@
++from cloudinary.exceptions import Error as CloudinaryError
++from django.conf import settings
++from django.contrib import messages
++from django.db import IntegrityError, transaction
++from django.db.models import Count, Q, Sum
++from django.shortcuts import get_object_or_404, redirect, render
++
++from catalog.models import Product, ProductVariant
++from orders.models import Order
++
++from .decorators import staff_required
++from .forms import ProductForm, generate_sku, image_formset_class, variant_formset_class
++
++
++@staff_required()
++def dashboard(request):
++    threshold = settings.LOW_STOCK_THRESHOLD
++    active_variants = ProductVariant.objects.filter(is_active=True, product__is_published=True)
++    context = {
++        'pending_orders': Order.objects.filter(order_status=Order.ORDER_STATUS_PENDING).count(),
++        'awaiting_payment': Order.objects.filter(
++            payment_status=Order.PAYMENT_STATUS_AWAITING_VERIFICATION).count(),
++        'low_stock': active_variants.filter(stock_quantity__gt=0, stock_quantity__lte=threshold).count(),
++        'out_of_stock': active_variants.filter(stock_quantity=0).count(),
++        'published_products': Product.objects.filter(is_published=True).count(),
++        'draft_products': Product.objects.filter(is_published=False).count(),
++        'recent_orders': Order.objects.order_by('-created_at')[:8],
++        'low_stock_threshold': threshold,
++    }
++    return render(request, 'staffpanel/dashboard.html', context)
++
++
++@staff_required('catalog.view_product')
++def product_list(request):
++    q = request.GET.get('q', '').strip()
++    products = (
++        Product.objects.select_related('category')
++        .annotate(variant_count=Count('variants', distinct=True), total_stock=Sum('variants__stock_quantity'))
++        .order_by('name')
++    )
++    if q:
++        products = products.filter(Q(name__icontains=q) | Q(category__name__icontains=q))
++    return render(request, 'staffpanel/product_list.html', {'products': products, 'q': q})
++
++
++@staff_required('catalog.add_product')
++def product_create(request):
++    return _product_form(request, None)
++
++
++@staff_required('catalog.change_product')
++def product_edit(request, pk):
++    return _product_form(request, get_object_or_404(Product, pk=pk))
++
++
++def _product_form(request, product):
++    creating = product is None
++    instance = Product() if creating else product
++    existing_variants = 0 if creating else instance.variants.count()
++    existing_images = 0 if creating else instance.images.count()
++    VariantFormSet = variant_formset_class(extra=3 if existing_variants == 0 else 1)
++    ImageFormSet = image_formset_class(extra=2 if existing_images == 0 else 1)
++
++    if request.method == 'POST':
++        form = ProductForm(request.POST, instance=instance)
++        variants = VariantFormSet(request.POST, instance=instance, prefix='variants')
++        images = ImageFormSet(request.POST, request.FILES, instance=instance, prefix='images')
++        if form.is_valid() and variants.is_valid() and images.is_valid():
++            try:
++                with transaction.atomic():
++                    saved = form.save()
++                    for variant in variants.save(commit=False):
++                        if not variant.sku:
++                            variant.sku = generate_sku(variant)
++                        variant.save()
++                    for variant in variants.deleted_objects:
++                        variant.delete()
++                    images.save()  # uploads new photos to Cloudinary
++            except IntegrityError:
++                form.add_error(None, 'Two variants share the same SKU or the same size and color. '
++                                     'Each size/color combination can only be listed once.')
++            except (CloudinaryError, ValueError) as exc:
++                form.add_error(None, f'Photo upload failed ({exc}). Nothing was saved; please try again.')
++            else:
++                _post_save_notices(request, saved, created=creating)
++                return redirect('staffpanel:product_edit', pk=saved.pk)
++        else:
++            messages.error(request, 'Please fix the highlighted problems below. Nothing was saved.')
++    else:
++        form = ProductForm(instance=instance)
++        variants = VariantFormSet(instance=instance, prefix='variants')
++        images = ImageFormSet(instance=instance, prefix='images')
++
++    return render(request, 'staffpanel/product_form.html', {
++        'form': form, 'variants': variants, 'images': images,
++        'product': None if creating else instance, 'creating': creating,
++    })
++
++
++def _post_save_notices(request, product, created):
++    messages.success(request, f'"{product.name}" was {"created" if created else "saved"}.')
++    sellable = product.variants.filter(is_active=True, stock_quantity__gt=0).exists()
++    if product.is_published and not sellable:
++        messages.warning(request, 'This product is published but has no variant in stock, '
++                                  'so customers cannot buy it yet.')
++    if not product.images.exists():
++        messages.info(request, 'No photos yet — customers will see a placeholder until you add one.')
+diff --git a/static/css/style.css b/static/css/style.css
+index 6ba2c19..f4479b3 100644
+--- a/static/css/style.css
++++ b/static/css/style.css
+@@ -1811,3 +1811,45 @@ input, select, textarea, button {
+   color: inherit;
+   padding: 0;
+ }
++
++/* ---------- Staff "Manage Store" area ---------- */
++.staff-hidden { display: none !important; }
++.panel { max-width: var(--max-width); margin: 0 auto; padding: var(--space-xl) var(--space-md); }
++.panel-intro { color: var(--color-text-muted); margin-bottom: var(--space-md); }
++.panel-heading { font-size: 1.1rem; font-weight: 600; margin: var(--space-lg) 0 var(--space-md); }
++.panel-nav { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-bottom: var(--space-lg); border-bottom: 1px solid var(--color-border); padding-bottom: var(--space-md); }
++.panel-nav__link { padding: .45rem .9rem; border-radius: var(--radius-full); color: var(--color-text-muted); text-decoration: none; border: 1px solid var(--color-border-light); font-size: .9rem; }
++.panel-nav__link:hover, .panel-nav__link--active { color: var(--color-bg); background: var(--color-accent); border-color: var(--color-accent); }
++.panel-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-md); margin-bottom: var(--space-lg); }
++.stat-card { display: flex; flex-direction: column; gap: var(--space-xs); padding: var(--space-md); background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: var(--radius-md); text-decoration: none; color: var(--color-text); }
++a.stat-card:hover { border-color: var(--color-accent); }
++.stat-card__num { font-size: 1.8rem; font-weight: 700; }
++.stat-card__label { color: var(--color-text-muted); font-size: .85rem; }
++.stat-card--warn .stat-card__num { color: var(--color-warning); }
++.stat-card--alert .stat-card__num { color: var(--color-danger); }
++.panel-table-wrap { overflow-x: auto; margin-bottom: var(--space-md); }
++.panel-table { width: 100%; border-collapse: collapse; font-size: .92rem; }
++.panel-table th, .panel-table td { padding: .6rem .7rem; border-bottom: 1px solid var(--color-border); text-align: left; vertical-align: top; }
++.panel-table th { color: var(--color-text-muted); font-weight: 500; font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
++.panel-table--form input, .panel-table--form select { width: 100%; min-width: 80px; padding: .45rem .55rem; border: 1px solid var(--color-border-light); border-radius: var(--radius-sm); background: var(--color-bg-input); color: var(--color-text); }
++.panel-table--form input[type=checkbox] { width: auto; min-width: 0; }
++.panel-table__actions a { margin-right: var(--space-md); }
++.panel-search { display: flex; flex-wrap: wrap; gap: var(--space-sm); align-items: center; margin-bottom: var(--space-md); }
++.panel-search .form-input { flex: 1; min-width: 200px; padding: .55rem .8rem; border: 1px solid var(--color-border-light); border-radius: var(--radius-sm); background: var(--color-bg-input); color: var(--color-text); }
++.panel-card { background: var(--color-bg-card); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: var(--space-lg); margin-bottom: var(--space-lg); }
++.panel-card .panel-heading { margin-top: 0; }
++.panel-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--space-md); }
++.panel-help { display: block; color: var(--color-text-dim); font-size: .8rem; margin-top: var(--space-xs); }
++.panel-error { color: var(--color-danger); font-size: .82rem; margin-top: var(--space-xs); }
++.panel-check input { width: auto; margin-right: var(--space-sm); }
++.panel-actions { display: flex; flex-wrap: wrap; gap: var(--space-md); margin-bottom: var(--space-2xl); }
++.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: var(--space-md); }
++.photo-card { border: 1px solid var(--color-border-light); border-radius: var(--radius-md); padding: var(--space-md); background: var(--color-bg-raised); }
++.photo-card__thumb { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-sm); margin-bottom: var(--space-sm); display: block; }
++.photo-card__thumb--empty { display: flex; align-items: center; justify-content: center; background: var(--color-surface); color: var(--color-text-dim); }
++.photo-card input[type=file] { padding: .4rem; font-size: .8rem; }
++.panel-remove { display: block; color: var(--color-danger); font-size: .85rem; margin-top: var(--space-sm); }
++.panel-remove input { width: auto; margin-right: var(--space-xs); }
++.badge { display: inline-block; padding: .15rem .55rem; border-radius: var(--radius-full); font-size: .75rem; font-weight: 600; }
++.badge--ok { background: rgba(52,211,153,.15); color: var(--color-success); }
++.badge--muted { background: var(--color-surface); color: var(--color-text-muted); }
+diff --git a/templates/403.html b/templates/403.html
+new file mode 100644
+index 0000000..26c3b48
+--- /dev/null
++++ b/templates/403.html
+@@ -0,0 +1,9 @@
++{% extends 'base.html' %}
++{% block title %}Not allowed – Good Daze{% endblock %}
++{% block content %}
++<div style="max-width:560px;margin:4rem auto;text-align:center;padding:0 1rem;">
++  <h1 class="page-title">You don't have access to that page</h1>
++  <p style="color:var(--color-text-muted);margin:1rem 0 2rem;">This area is for store staff. If you think this is a mistake, ask the store owner to check your account's permissions.</p>
++  <a href="{% url 'storefront:home' %}" class="btn btn--primary">Back to the shop</a>
++</div>
++{% endblock %}
+diff --git a/templates/base.html b/templates/base.html
+index 0ad82c8..e807bbb 100644
+--- a/templates/base.html
++++ b/templates/base.html
+@@ -41,8 +41,8 @@
+                 <a href="{% url 'orders:order_status_lookup' %}" class="site-nav__link">Track Order</a>
+                 {% if user.is_authenticated %}
+                     {% if user.is_staff %}
+-                        {# Store owner / staff — go straight to Django Admin #}
+-                        <a href="/admin/" class="site-nav__link site-nav__register">Admin Panel</a>
++                        {# Store owner / staff — manage the store; staff accounts do not shop #}
++                        <a href="{% url 'staffpanel:dashboard' %}" class="site-nav__link site-nav__register">Manage Store</a>
+                     {% else %}
+                         {# Registered buyer #}
+                         <a href="{% url 'accounts:dashboard' %}" class="site-nav__link">My Account</a>
+@@ -56,12 +56,14 @@
+                     <a href="{% url 'accounts:login' %}" class="site-nav__link">Sign In</a>
+                     <a href="{% url 'accounts:register' %}" class="site-nav__link site-nav__register">Register</a>
+                 {% endif %}
++                {% if not user.is_staff %}
+                 <a href="{% url 'cart:cart_detail' %}" class="site-nav__link site-nav__cart">
+                     Cart
+                     {% if cart|length > 0 %}
+                         <span class="cart-badge">{{ cart|length }}</span>
+                     {% endif %}
+                 </a>
++                {% endif %}
+             </nav>
+         </div>
+     </header>
