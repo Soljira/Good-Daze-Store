@@ -1,0 +1,353 @@
+diff --git a/.gitignore b/.gitignore
+new file mode 100644
+index 0000000..13117b0
+--- /dev/null
++++ b/.gitignore
+@@ -0,0 +1,8 @@
++venv/
++.venv/
++__pycache__/
++*.pyc
++.env
++db.sqlite3
++staticfiles/
++media/
+diff --git a/MEMORY.md b/MEMORY.md
+index df37bfd..7d831b3 100644
+--- a/MEMORY.md
++++ b/MEMORY.md
+@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
+ - Current phase: Phase 1 MVP — ready for production deployment and client testing
+ - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
+-- Blocked by: None (all 49 tests pass; `manage.py check --deploy` clean for production with proper env vars)
++- Blocked by: None (all 53 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+ 
+ ## Decisions
+ 
+@@ -32,6 +32,10 @@ Update this after major decisions, completed phases, or bugs that future agents
+ 
+ ## Known Issues / Gotchas
+ 
++- **Cancel restores stock via `Order.save()` only** — never restore stock manually in admin actions/views (an earlier admin action did both and double-restored). Covered by `CancelRestoresStockOnceTests`.
++- Shipping fee and GCash/bank details now come from settings/env (`SHIPPING_FEE_COURIER`, `GCASH_NUMBER`, `GCASH_ACCOUNT_NAME`, `BANK_NAME`, `BANK_ACCOUNT_NUMBER`, `BANK_ACCOUNT_NAME`) — set real values before launch.
++- Order-status lookup is throttled per IP (`ORDER_LOOKUP_MAX_ATTEMPTS` / `ORDER_LOOKUP_WINDOW_SECONDS`); uses the default cache (per-process LocMem unless a shared cache is configured).
++
+ - **Cart tests use `@override_settings(ROOT_URLCONF='cart.tests')`** — any new URL namespace added to `base.html` must also be added to the `urlpatterns` list at the top of `cart/tests.py` or cart view tests will fail with `NoReverseMatch`.
+ - Empty slug bug: On fresh DB with migration defaults, some products/categories may have `slug=''`. Views filter `.exclude(slug='')` to prevent `NoReverseMatch`. Fix: always set slug on product/category creation.
+ - Free-tier PostgreSQL (Render: expires 30 days, Koyeb: 5 active hours/month) — must verify current provider limits before taking live orders; maintain off-host backups
+@@ -83,7 +87,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - [x] WhiteNoise for production static files
+ - [x] dj-database-url for PostgreSQL in production
+ - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
+-- [x] Full test coverage: 49 tests (accounts, cart, catalog, orders, storefront)
++- [x] Full test coverage: 53 tests (accounts, cart, catalog, orders, storefront)
+ - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
+ - [ ] Deploy to free-tier hosting
+ - [ ] Load real product data (images, descriptions, prices)
+diff --git a/config/settings.py b/config/settings.py
+index 2f16f77..78617e7 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -1,4 +1,5 @@
+ import os
++from decimal import Decimal
+ from pathlib import Path
+ from decouple import config, Csv
+ 
+@@ -175,3 +176,20 @@ if not DEBUG:
+     SECURE_BROWSER_XSS_FILTER = True
+     X_FRAME_OPTIONS = 'DENY'
+     SECURE_CONTENT_TYPE_NOSNIFF = True
++
++
++# Store configuration — set these via environment variables before launch.
++SHIPPING_FEE_COURIER = config('SHIPPING_FEE_COURIER', default='150.00', cast=Decimal)
++SHIPPING_FEE_MEETUP = Decimal('0.00')
++
++PAYMENT_DETAILS = {
++    'gcash_number': config('GCASH_NUMBER', default='0917 123 4567'),
++    'gcash_account_name': config('GCASH_ACCOUNT_NAME', default='Good Daze Clothing'),
++    'bank_name': config('BANK_NAME', default='BDO Unibank'),
++    'bank_account_number': config('BANK_ACCOUNT_NUMBER', default='1234-5678-9012'),
++    'bank_account_name': config('BANK_ACCOUNT_NAME', default='Good Daze Clothing'),
++}
++
++# Order-status lookup abuse protection (per client IP)
++ORDER_LOOKUP_MAX_ATTEMPTS = config('ORDER_LOOKUP_MAX_ATTEMPTS', default=10, cast=int)
++ORDER_LOOKUP_WINDOW_SECONDS = config('ORDER_LOOKUP_WINDOW_SECONDS', default=900, cast=int)
+diff --git a/orders/admin.py b/orders/admin.py
+index ec83c4c..f150d99 100644
+--- a/orders/admin.py
++++ b/orders/admin.py
+@@ -130,12 +130,8 @@ class OrderAdmin(admin.ModelAdmin):
+     @admin.action(description='Cancel selected orders (restores stock)')
+     def cancel_orders(self, request, queryset):
+         cancelled_count = 0
++        # Order.save() restores stock exactly once on the transition to 'cancelled'
+         for order in queryset.exclude(order_status=Order.ORDER_STATUS_CANCELLED):
+-            # Restore stock for each item
+-            for item in order.items.select_related('variant'):
+-                if item.variant is not None:
+-                    item.variant.stock_quantity += item.quantity
+-                    item.variant.save(update_fields=['stock_quantity'])
+             order.order_status = Order.ORDER_STATUS_CANCELLED
+             order.save(update_fields=['order_status', 'updated_at'])
+             cancelled_count += 1
+diff --git a/orders/models.py b/orders/models.py
+index 78e5fcc..0c24aca 100644
+--- a/orders/models.py
++++ b/orders/models.py
+@@ -1,7 +1,7 @@
+ from decimal import Decimal
+ import secrets
+ from django.conf import settings
+-from django.db import models
++from django.db import models, transaction
+ 
+ 
+ def generate_reference_number():
+@@ -161,24 +161,27 @@ class Order(models.Model):
+                 ref = generate_reference_number()
+             self.reference_number = ref
+ 
+-        # Stock restoration when order_status transitions to 'cancelled'
+-        # Only triggered on updates (pk exists), not on initial creation
++        # Stock is restored (once) when order_status transitions to 'cancelled'.
++        # Only applies to updates, not initial creation.
++        restore_stock = False
+         if self.pk:
+-            try:
+-                previous = Order.objects.get(pk=self.pk)
+-                if (
+-                    previous.order_status != Order.ORDER_STATUS_CANCELLED
+-                    and self.order_status == Order.ORDER_STATUS_CANCELLED
+-                ):
+-                    # Restore stock for each item atomically
+-                    for item in self.items.select_related('variant'):
+-                        if item.variant is not None:
+-                            item.variant.stock_quantity += item.quantity
+-                            item.variant.save(update_fields=['stock_quantity'])
+-            except Order.DoesNotExist:
+-                pass
+-
+-        super().save(*args, **kwargs)
++            previous = Order.objects.filter(pk=self.pk).values_list('order_status', flat=True).first()
++            if (
++                previous is not None
++                and previous != Order.ORDER_STATUS_CANCELLED
++                and self.order_status == Order.ORDER_STATUS_CANCELLED
++            ):
++                restore_stock = True
++
++        with transaction.atomic():
++            if restore_stock:
++                from catalog.models import ProductVariant
++                for item in self.items.exclude(variant__isnull=True):
++                    # Lock the variant row (not joined with items) to avoid lost updates
++                    variant = ProductVariant.objects.select_for_update().get(pk=item.variant_id)
++                    variant.stock_quantity += item.quantity
++                    variant.save(update_fields=['stock_quantity'])
++            super().save(*args, **kwargs)
+ 
+     def get_items_subtotal(self):
+         """Calculate and return subtotal of all items in this order."""
+diff --git a/orders/services.py b/orders/services.py
+index db99195..4020c20 100644
+--- a/orders/services.py
++++ b/orders/services.py
+@@ -1,4 +1,5 @@
+ from decimal import Decimal
++from django.conf import settings
+ from django.db import transaction
+ from catalog.models import ProductVariant
+ from .models import Order, OrderItem
+@@ -42,10 +43,6 @@ except ImportError:
+                 self.session.modified = True
+ 
+ 
+-SHIPPING_FEE_COURIER = Decimal('150.00')
+-SHIPPING_FEE_MEETUP = Decimal('0.00')
+-
+-
+ def process_checkout(request, form_data=None):
+     """
+     Execute atomic checkout:
+@@ -70,14 +67,12 @@ def process_checkout(request, form_data=None):
+             raise ValueError(f"Invalid checkout form: {error_details}")
+         form_data = form.cleaned_data
+ 
+-    # Shipping fee calculation (₱150 for courier, ₱0 for meetup)
++    # Shipping fee calculation (rates come from settings)
+     fulfillment_method = form_data.get('fulfillment_method', Order.FULFILLMENT_COURIER)
+-    if fulfillment_method == Order.FULFILLMENT_COURIER:
+-        shipping_fee = SHIPPING_FEE_COURIER
+-    elif fulfillment_method == Order.FULFILLMENT_MEETUP:
+-        shipping_fee = SHIPPING_FEE_MEETUP
++    if fulfillment_method == Order.FULFILLMENT_MEETUP:
++        shipping_fee = settings.SHIPPING_FEE_MEETUP
+     else:
+-        shipping_fee = SHIPPING_FEE_COURIER
++        shipping_fee = settings.SHIPPING_FEE_COURIER
+ 
+     # Initial payment status based on payment method
+     payment_method = form_data.get('payment_method')
+diff --git a/orders/tests.py b/orders/tests.py
+index e63823b..483970f 100644
+--- a/orders/tests.py
++++ b/orders/tests.py
+@@ -250,3 +250,78 @@ class CheckoutFormTests(TestCase):
+         }
+         form = CheckoutForm(data=data)
+         self.assertTrue(form.is_valid(), form.errors)
++
++
++# --- Regression tests added for admin cancel / throttle / settings-driven config ---
++from django.contrib.admin.sites import site as admin_site
++from django.contrib.auth.models import User
++from django.contrib.messages.storage.fallback import FallbackStorage
++from django.core.cache import cache
++from django.test import RequestFactory, TestCase, override_settings
++from django.urls import reverse
++
++from catalog.models import Category, Product, ProductVariant
++from orders.admin import OrderAdmin
++from orders.models import Order, OrderItem
++
++
++def _make_order(qty=2, stock_after_checkout=3):
++    cat = Category.objects.create(name='Tees', slug='tees')
++    prod = Product.objects.create(category=cat, name='Tee', slug='tee', base_price=100, is_published=True)
++    variant = ProductVariant.objects.create(product=prod, size='M', stock_quantity=stock_after_checkout, sku='TEE-M')
++    order = Order.objects.create(
++        customer_name='A', customer_phone='09171234567', total_amount=200,
++        payment_method=Order.PAYMENT_METHOD_COD,
++    )
++    OrderItem.objects.create(
++        order=order, variant=variant, product_name_snapshot='Tee', variant_sku_snapshot='TEE-M',
++        size_snapshot='M', unit_price_snapshot=100, quantity=qty, line_total=100 * qty,
++    )
++    return order, variant
++
++
++class CancelRestoresStockOnceTests(TestCase):
++    def test_admin_cancel_action_restores_stock_exactly_once(self):
++        order, variant = _make_order(qty=2, stock_after_checkout=3)
++        request = RequestFactory().post('/')
++        request.user = User.objects.create_superuser('root', 'r@example.com', 'pw')
++        request.session = {}
++        request._messages = FallbackStorage(request)
++        OrderAdmin(Order, admin_site).cancel_orders(request, Order.objects.filter(pk=order.pk))
++        variant.refresh_from_db()
++        self.assertEqual(variant.stock_quantity, 5)
++
++    def test_cancelling_twice_does_not_restore_twice(self):
++        order, variant = _make_order(qty=2, stock_after_checkout=3)
++        order.order_status = Order.ORDER_STATUS_CANCELLED
++        order.save()
++        order.save()
++        variant.refresh_from_db()
++        self.assertEqual(variant.stock_quantity, 5)
++
++
++@override_settings(CACHES={'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}},
++                   ORDER_LOOKUP_MAX_ATTEMPTS=3)
++class OrderLookupThrottleTests(TestCase):
++    def setUp(self):
++        cache.clear()
++
++    def test_repeated_failed_lookups_get_throttled(self):
++        url = reverse('orders:order_status_lookup')
++        data = {'reference_number': 'GD-00000000', 'customer_phone': '09171234567'}
++        for _ in range(3):
++            self.assertEqual(self.client.post(url, data).status_code, 200)
++        self.assertEqual(self.client.post(url, data).status_code, 429)
++
++
++class PaymentDetailsFromSettingsTests(TestCase):
++    @override_settings(PAYMENT_DETAILS={
++        'gcash_number': '0999 000 1111', 'gcash_account_name': 'X',
++        'bank_name': 'Y', 'bank_account_number': '9', 'bank_account_name': 'Z',
++    })
++    def test_confirmation_page_uses_configured_gcash_number(self):
++        order, _ = _make_order()
++        order.payment_method = Order.PAYMENT_METHOD_GCASH
++        order.save()
++        resp = self.client.get(reverse('orders:order_confirmation', args=[order.reference_number]))
++        self.assertContains(resp, '0999 000 1111')
+diff --git a/orders/views.py b/orders/views.py
+index d0df107..a014c08 100644
+--- a/orders/views.py
++++ b/orders/views.py
+@@ -1,5 +1,6 @@
+-from decimal import Decimal
++from django.conf import settings
+ from django.contrib import messages
++from django.core.cache import cache
+ from django.db.models import Q
+ from django.shortcuts import get_object_or_404, redirect, render
+ from django.urls import NoReverseMatch, reverse
+@@ -63,8 +64,8 @@ def checkout(request):
+         'cart': cart,
+         'cart_items': list(cart),
+         'subtotal': cart.get_subtotal(),
+-        'shipping_fee_courier': Decimal('150.00'),
+-        'shipping_fee_meetup': Decimal('0.00'),
++        'shipping_fee_courier': settings.SHIPPING_FEE_COURIER,
++        'shipping_fee_meetup': settings.SHIPPING_FEE_MEETUP,
+     }
+     return render(request, 'orders/checkout.html', context)
+ 
+@@ -88,13 +89,7 @@ def order_confirmation(request, reference_number):
+         'order': order,
+         'items': order.items.all(),
+         'payment_ref_form': payment_ref_form,
+-        # GCash placeholder details — client to replace with real account
+-        'gcash_number': '0917 123 4567',
+-        'gcash_account_name': 'Good Daze Clothing',
+-        # Bank Transfer placeholder details — client to replace with real account
+-        'bank_name': 'BDO Unibank',
+-        'bank_account_number': '1234-5678-9012',
+-        'bank_account_name': 'Good Daze Clothing',
++        **settings.PAYMENT_DETAILS,
+     }
+     return render(request, 'orders/order_confirmation.html', context)
+ 
+@@ -132,6 +127,11 @@ def submit_payment_reference(request, reference_number):
+     return redirect('orders:order_confirmation', reference_number=ref)
+ 
+ 
++def _lookup_throttle_key(request):
++    ip = request.META.get('REMOTE_ADDR', 'unknown')
++    return f'order-lookup-attempts:{ip}'
++
++
+ def order_status_lookup(request):
+     """
+     Allow customers to check their order status by providing:
+@@ -142,6 +142,16 @@ def order_status_lookup(request):
+     searched = False
+ 
+     if request.method == 'POST':
++        key = _lookup_throttle_key(request)
++        attempts = cache.get(key, 0)
++        if attempts >= settings.ORDER_LOOKUP_MAX_ATTEMPTS:
++            messages.error(request, "Too many lookup attempts. Please wait a few minutes and try again.")
++            return render(request, 'orders/order_status.html', {
++                'form': OrderStatusLookupForm(),
++                'order': None,
++                'searched': False,
++            }, status=429)
++
+         form = OrderStatusLookupForm(request.POST)
+         if form.is_valid():
+             searched = True
+@@ -156,6 +166,8 @@ def order_status_lookup(request):
+             ).first()
+ 
+             if not order:
++                # Count only failed lookups toward the limit
++                cache.set(key, attempts + 1, settings.ORDER_LOOKUP_WINDOW_SECONDS)
+                 messages.error(
+                     request,
+                     "No order found matching the provided reference number and phone number. "

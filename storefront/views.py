@@ -1,3 +1,6 @@
+import re
+
+from django.conf import settings
 from django.shortcuts import render
 from catalog.models import Category, Product
 
@@ -41,7 +44,11 @@ def about(request):
 
 def contact(request):
     """Renders the Contact Us page with channels and business hours."""
-    return render(request, 'storefront/contact.html')
+    return render(request, 'storefront/contact.html', {
+        'contact_email': settings.CONTACT_EMAIL,
+        'contact_phone': settings.CONTACT_PHONE,
+        'contact_phone_link': re.sub(r'[^\d+]', '', settings.CONTACT_PHONE),
+    })
 
 
 def privacy_policy(request):

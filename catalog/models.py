@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 from cloudinary.models import CloudinaryField
 
@@ -25,6 +26,15 @@ class Product(models.Model):
     slug = models.SlugField(max_length=255, unique=True)
     description = models.TextField(blank=True)
     base_price = models.DecimalField(max_digits=10, decimal_places=2)
+    material = models.CharField(
+        max_length=255, blank=True, default='',
+        help_text='e.g. "100% cotton, 240gsm". Shown on the product page.',
+    )
+    fit_notes = models.CharField(
+        max_length=255, blank=True, default='',
+        verbose_name='Fit notes',
+        help_text='e.g. "Boxy fit, model is 5\'9" wearing M". Shown on the product page.',
+    )
     is_published = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -81,7 +91,7 @@ class ProductVariant(models.Model):
         """Human-readable stock status for templates."""
         if self.stock_quantity == 0:
             return "out_of_stock"
-        elif self.stock_quantity <= 3:
+        elif self.stock_quantity <= settings.LOW_STOCK_THRESHOLD:
             return "low_stock"
         return "in_stock"
 

@@ -1,0 +1,277 @@
+diff --git a/catalog/management/__init__.py b/catalog/management/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/catalog/management/commands/__init__.py b/catalog/management/commands/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/catalog/management/commands/seed_sample_products.py b/catalog/management/commands/seed_sample_products.py
+new file mode 100644
+index 0000000..5b66ab9
+--- /dev/null
++++ b/catalog/management/commands/seed_sample_products.py
+@@ -0,0 +1,224 @@
++"""
++Create (or remove) sample catalog data for development and demos.
++
++    python manage.py seed_sample_products            # create / refresh samples
++    python manage.py seed_sample_products --remove   # delete only the samples
++
++Safe to re-run: samples are matched by slug/SKU, so nothing is duplicated.
++Refuses to run when DEBUG=False unless --force is given, so demo products
++don't end up in the client's live store by accident.
++
++Sample products have no images; the storefront shows the placeholder image.
++Upload real photos per product in /admin/ (Product images section).
++"""
++from decimal import Decimal
++
++from django.conf import settings
++from django.core.management.base import BaseCommand, CommandError
++from django.db import transaction
++
++from catalog.models import Category, Product, ProductVariant
++
++SAMPLE_CATEGORIES = {
++    'tees': 'Tees',
++    'hoodies': 'Hoodies',
++    'bottoms': 'Bottoms',
++    'accessories': 'Accessories',
++}
++
++STANDARD_SIZES = ['S', 'M', 'L', 'XL']
++
++# (slug, name, category slug, price, description, colors, sizes, stock plan, published)
++# stock plan: dict of (size, color) -> qty; missing combos use `default_stock`.
++SAMPLE_PRODUCTS = [
++    {
++        'slug': 'sample-good-daze-logo-tee',
++        'name': 'Good Daze Logo Tee',
++        'category': 'tees',
++        'price': '599.00',
++        'description': 'Heavyweight 240gsm cotton tee with the Good Daze chest logo. Boxy fit, pre-washed.',
++        'colors': ['Black', 'Off-White'],
++        'sizes': STANDARD_SIZES,
++        'default_stock': 8,
++        'stock': {('S', 'Black'): 2, ('XL', 'Off-White'): 0},  # low stock + sold out
++    },
++    {
++        'slug': 'sample-sunset-graphic-tee',
++        'name': 'Sunset Graphic Tee',
++        'category': 'tees',
++        'price': '649.00',
++        'description': 'Oversized tee with a front-and-back sunset print. Soft-hand screen print that won\'t crack.',
++        'colors': ['Washed Gray'],
++        'sizes': STANDARD_SIZES,
++        'default_stock': 5,
++        'stock': {},
++    },
++    {
++        'slug': 'sample-everyday-hoodie',
++        'name': 'Everyday Hoodie',
++        'category': 'hoodies',
++        'price': '1499.00',
++        'description': 'Midweight fleece pullover hoodie with embroidered logo and kangaroo pocket.',
++        'colors': ['Black', 'Forest Green'],
++        'sizes': ['M', 'L', 'XL'],
++        'default_stock': 6,
++        'stock': {('L', 'Forest Green'): 1},
++        # XL costs a little more
++        'price_override': {'XL': '1599.00'},
++    },
++    {
++        'slug': 'sample-zip-up-hoodie',
++        'name': 'Zip-Up Hoodie',
++        'category': 'hoodies',
++        'price': '1699.00',
++        'description': 'Full-zip heavyweight hoodie with brushed interior and metal zipper.',
++        'colors': ['Charcoal'],
++        'sizes': ['S', 'M', 'L', 'XL'],
++        'default_stock': 4,
++        'stock': {},
++    },
++    {
++        'slug': 'sample-cargo-shorts',
++        'name': 'Cargo Shorts',
++        'category': 'bottoms',
++        'price': '999.00',
++        'description': 'Relaxed-fit cotton twill cargo shorts with six pockets. Sits just above the knee.',
++        'colors': ['Khaki', 'Black'],
++        'sizes': ['28', '30', '32', '34'],
++        'default_stock': 5,
++        'stock': {('34', 'Khaki'): 0},
++    },
++    {
++        'slug': 'sample-sweat-shorts',
++        'name': 'Sweat Shorts',
++        'category': 'bottoms',
++        'price': '799.00',
++        'description': 'Heavy French terry shorts with drawcord waist and side pockets.',
++        'colors': ['Gray'],
++        'sizes': ['S', 'M', 'L', 'XL'],
++        'default_stock': 7,
++        'stock': {},
++    },
++    {
++        'slug': 'sample-dad-cap',
++        'name': 'Good Daze Dad Cap',
++        'category': 'accessories',
++        'price': '449.00',
++        'description': 'Six-panel washed cotton cap with embroidered logo and adjustable strap.',
++        'colors': ['Black', 'Tan', 'Navy'],
++        'sizes': ['One Size'],
++        'default_stock': 12,
++        'stock': {('One Size', 'Navy'): 3},
++    },
++    {
++        'slug': 'sample-tote-bag',
++        'name': 'Canvas Tote Bag',
++        'category': 'accessories',
++        'price': '349.00',
++        'description': 'Sturdy 12oz canvas tote with inside pocket. Fits a laptop and a change of clothes.',
++        'colors': ['Natural'],
++        'sizes': ['One Size'],
++        'default_stock': 15,
++        'stock': {},
++    },
++    {
++        # Unpublished: lets you verify drafts stay hidden from the storefront.
++        'slug': 'sample-upcoming-drop-jacket',
++        'name': 'Upcoming Drop – Coach Jacket',
++        'category': 'hoodies',
++        'price': '2199.00',
++        'description': 'Draft product. Should NOT appear on the storefront until published.',
++        'colors': ['Black'],
++        'sizes': ['M', 'L'],
++        'default_stock': 10,
++        'stock': {},
++        'published': False,
++    },
++]
++
++
++def _sku(slug, size, color):
++    base = slug.replace('sample-', '').upper().replace('-', '')[:14]
++    color_part = ''.join(ch for ch in color.upper() if ch.isalnum())[:4] if color else 'NA'
++    size_part = ''.join(ch for ch in size.upper() if ch.isalnum())[:5]
++    return f'SMP-{base}-{color_part}-{size_part}'
++
++
++class Command(BaseCommand):
++    help = 'Create or remove sample products (development/demo data only).'
++
++    def add_arguments(self, parser):
++        parser.add_argument('--remove', action='store_true', help='Delete the sample products instead of creating them.')
++        parser.add_argument('--force', action='store_true', help='Allow running when DEBUG=False (not recommended).')
++
++    def handle(self, *args, **options):
++        if not settings.DEBUG and not options['force']:
++            raise CommandError(
++                'DEBUG is False, so this looks like a production environment. '
++                'Refusing to add sample products to a live store. Use --force if you really mean it.'
++            )
++        if options['remove']:
++            self._remove()
++        else:
++            self._create()
++
++    @transaction.atomic
++    def _create(self):
++        categories = {}
++        for slug, name in SAMPLE_CATEGORIES.items():
++            cat, _ = Category.objects.get_or_create(slug=slug, defaults={'name': name})
++            categories[slug] = cat
++
++        created_products = created_variants = 0
++        for spec in SAMPLE_PRODUCTS:
++            product, was_created = Product.objects.update_or_create(
++                slug=spec['slug'],
++                defaults={
++                    'name': spec['name'],
++                    'category': categories[spec['category']],
++                    'description': spec['description'],
++                    'base_price': Decimal(spec['price']),
++                    'is_published': spec.get('published', True),
++                },
++            )
++            created_products += was_created
++            overrides = spec.get('price_override', {})
++            for color in spec['colors']:
++                for size in spec['sizes']:
++                    override = overrides.get(size)
++                    _, v_created = ProductVariant.objects.update_or_create(
++                        product=product, size=size, color=color,
++                        defaults={
++                            'sku': _sku(spec['slug'], size, color),
++                            'stock_quantity': spec['stock'].get((size, color), spec['default_stock']),
++                            'price_override': Decimal(override) if override else None,
++                            'is_active': True,
++                        },
++                    )
++                    created_variants += v_created
++
++        self.stdout.write(self.style.SUCCESS(
++            f'Sample data ready: {created_products} new product(s), {created_variants} new variant(s) '
++            f'({len(SAMPLE_PRODUCTS)} products total, 1 unpublished). Re-running is safe.'
++        ))
++        self.stdout.write('No images are attached; add photos in /admin/ or the placeholder is shown.')
++
++    @transaction.atomic
++    def _remove(self):
++        slugs = [s['slug'] for s in SAMPLE_PRODUCTS]
++        # Products that were ordered can't be silently deleted: keep order history intact.
++        from orders.models import OrderItem
++        ordered = set(
++            OrderItem.objects.filter(variant__product__slug__in=slugs)
++            .values_list('variant__product__slug', flat=True)
++        )
++        deletable = [s for s in slugs if s not in ordered]
++        deleted, _ = Product.objects.filter(slug__in=deletable).delete()
++        # Remove sample categories only if now empty
++        for slug in SAMPLE_CATEGORIES:
++            Category.objects.filter(slug=slug, products__isnull=True).delete()
++        self.stdout.write(self.style.SUCCESS(f'Removed {len(deletable)} sample product(s) ({deleted} rows).'))
++        if ordered:
++            self.stdout.write(self.style.WARNING(
++                f'Kept {len(ordered)} sample product(s) that appear in existing orders: {", ".join(sorted(ordered))}'
++            ))
+diff --git a/catalog/tests.py b/catalog/tests.py
+index 814b242..c70febe 100644
+--- a/catalog/tests.py
++++ b/catalog/tests.py
+@@ -93,3 +93,36 @@ class ProductDetailViewTests(TestCase):
+         url = reverse('catalog:product_detail', args=[self.product.slug])
+         response = self.client.get(url)
+         self.assertEqual(response.status_code, 404)
++
++
++# --- seed_sample_products command ---
++from django.core.management import call_command
++from django.core.management.base import CommandError
++from django.test import TestCase, override_settings
++
++
++class SeedSampleProductsTests(TestCase):
++    @override_settings(DEBUG=True)
++    def test_seed_is_idempotent_and_creates_variants(self):
++        from catalog.models import Product, ProductVariant
++        call_command('seed_sample_products', verbosity=0)
++        products, variants = Product.objects.count(), ProductVariant.objects.count()
++        self.assertGreaterEqual(products, 8)
++        self.assertGreater(variants, products)
++        call_command('seed_sample_products', verbosity=0)
++        self.assertEqual(Product.objects.count(), products)
++        self.assertEqual(ProductVariant.objects.count(), variants)
++        self.assertTrue(Product.objects.filter(is_published=False).exists())
++
++    @override_settings(DEBUG=True)
++    def test_remove_deletes_samples(self):
++        from catalog.models import Category, Product
++        call_command('seed_sample_products', verbosity=0)
++        call_command('seed_sample_products', '--remove', verbosity=0)
++        self.assertEqual(Product.objects.count(), 0)
++        self.assertEqual(Category.objects.count(), 0)
++
++    @override_settings(DEBUG=False)
++    def test_refuses_in_production_without_force(self):
++        with self.assertRaises(CommandError):
++            call_command('seed_sample_products', verbosity=0)

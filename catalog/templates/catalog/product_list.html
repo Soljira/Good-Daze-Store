@@ -7,6 +7,18 @@
 
 {% block content %}
 <section class="catalog-section">
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <a href="{% url 'storefront:home' %}">Home</a>
+    <span class="breadcrumb__sep">›</span>
+    {% if current_category %}
+      <a href="{% url 'catalog:product_list' %}">Products</a>
+      <span class="breadcrumb__sep">›</span>
+      <span class="breadcrumb__current">{{ current_category.name }}</span>
+    {% else %}
+      <span class="breadcrumb__current">Products</span>
+    {% endif %}
+  </nav>
+
   <h1 class="page-title">
     {% if current_category %}{{ current_category.name }}{% else %}All Products{% endif %}
   </h1>

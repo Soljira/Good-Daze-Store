@@ -102,3 +102,44 @@ class ProfileEditTests(TestCase):
         self.assertEqual(response.status_code, 302)
         self.user.profile.refresh_from_db()
         self.assertEqual(self.user.profile.city, 'Testville')
+
+
+# --- Sign Out / guest-by-default behaviour ---
+class SignOutAndSessionTests(TestCase):
+    def setUp(self):
+        self.buyer = User.objects.create_user('buyer', 'b@example.com', 'pw12345!')
+        self.staff = User.objects.create_user('boss', 'boss@example.com', 'pw12345!', is_staff=True)
+
+    def test_guest_sees_sign_in_and_no_sign_out(self):
+        resp = self.client.get(reverse('storefront:home'))
+        self.assertContains(resp, 'Sign In')
+        self.assertNotContains(resp, 'Sign Out')
+
+    def test_buyer_and_staff_see_sign_out_in_nav(self):
+        for user in (self.buyer, self.staff):
+            self.client.force_login(user)
+            self.assertContains(self.client.get(reverse('storefront:home')), 'Sign Out')
+
+    def test_sign_out_returns_to_guest_view(self):
+        self.client.force_login(self.staff)
+        resp = self.client.post(reverse('accounts:logout'))
+        self.assertEqual(resp.status_code, 302)
+        home = self.client.get(reverse('storefront:home'))
+        self.assertNotContains(home, 'Admin Panel')
+        self.assertContains(home, 'Sign In')
+
+    def test_logout_is_post_only(self):
+        self.client.force_login(self.staff)
+        self.assertEqual(self.client.get(reverse('accounts:logout')).status_code, 405)
+
+    def test_staff_session_ends_when_browser_closes(self):
+        self.client.post(reverse('accounts:login'), {'username': 'boss', 'password': 'pw12345!'})
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
+
+    def test_admin_login_also_ends_on_browser_close(self):
+        self.client.post('/admin/login/', {'username': 'boss', 'password': 'pw12345!', 'next': '/admin/'})
+        self.assertTrue(self.client.session.get_expire_at_browser_close())
+
+    def test_buyer_session_stays_persistent(self):
+        self.client.post(reverse('accounts:login'), {'username': 'buyer', 'password': 'pw12345!'})
+        self.assertFalse(self.client.session.get_expire_at_browser_close())

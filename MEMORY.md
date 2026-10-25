@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
 - Current phase: Phase 1 MVP — ready for production deployment and client testing
 - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
-- Blocked by: None (all 49 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+- Blocked by: None (all 85 tests pass; `manage.py check --deploy` clean for production with proper env vars)
 
 ## Decisions
 
@@ -31,6 +31,17 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - 2026-10-24 Never paste real customer data, order records, or production credentials into AI tool prompts
 
 ## Known Issues / Gotchas
+
+- **Sign Out is a POST form in the nav** (Django 5 LogoutView rejects GET). Staff/admin sessions end on browser close (`accounts/signals.py`); buyers stay logged in. Admin and storefront share one session cookie by design.
+- **Checkout is idempotent via `Order.checkout_token`** (hidden form field). Never remove it from `checkout.html`.
+- **Store Staff group** (`accounts/staff_group.py`) is rebuilt after every `migrate`; give the client Staff + this group, never Superuser.
+- Order confirmation email is sent via `transaction.on_commit`; failures are logged, never raised. Tests need `captureOnCommitCallbacks(execute=True)`.
+- `manage.py check --deploy` now warns (`gooddaze.W001`) while placeholder GCash/bank/contact values are still configured.
+- Low-stock threshold: `LOW_STOCK_THRESHOLD` env var (default 3).
+
+- **Cancel restores stock via `Order.save()` only** — never restore stock manually in admin actions/views (an earlier admin action did both and double-restored). Covered by `CancelRestoresStockOnceTests`.
+- Shipping fee and GCash/bank details now come from settings/env (`SHIPPING_FEE_COURIER`, `GCASH_NUMBER`, `GCASH_ACCOUNT_NAME`, `BANK_NAME`, `BANK_ACCOUNT_NUMBER`, `BANK_ACCOUNT_NAME`) — set real values before launch.
+- Order-status lookup is throttled per IP (`ORDER_LOOKUP_MAX_ATTEMPTS` / `ORDER_LOOKUP_WINDOW_SECONDS`); uses the default cache (per-process LocMem unless a shared cache is configured).
 
 - **Cart tests use `@override_settings(ROOT_URLCONF='cart.tests')`** — any new URL namespace added to `base.html` must also be added to the `urlpatterns` list at the top of `cart/tests.py` or cart view tests will fail with `NoReverseMatch`.
 - Empty slug bug: On fresh DB with migration defaults, some products/categories may have `slug=''`. Views filter `.exclude(slug='')` to prevent `NoReverseMatch`. Fix: always set slug on product/category creation.
@@ -83,8 +94,13 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - [x] WhiteNoise for production static files
 - [x] dj-database-url for PostgreSQL in production
 - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
-- [x] Full test coverage: 49 tests (accounts, cart, catalog, orders, storefront)
+- [x] Full test coverage: 85 tests (accounts, cart, catalog, orders, storefront)
 - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
+- [x] Sign Out in nav; staff sessions end on browser close
+- [x] Product material/fit fields + display; category breadcrumb
+- [x] Idempotent checkout; order confirmation email; configurable low-stock threshold
+- [x] Explicit Mark as Paid / Mark as Shipped buttons on the order page (bulk mark-paid removed)
+- [x] Least-privilege "Store Staff" group; placeholder deploy check; admin guide (docs/ADMIN-GUIDE.md); backup script
 - [ ] Deploy to free-tier hosting
 - [ ] Load real product data (images, descriptions, prices)
 - [ ] End-to-end test orders (3–5 with client)

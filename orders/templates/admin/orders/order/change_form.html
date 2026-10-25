@@ -1,0 +1,28 @@
+{% extends "admin/change_form.html" %}
+{% comment %}
+  Explicit "Mark as Paid" / "Mark as Shipped" buttons. Each is its own POST form (with CSRF),
+  so nothing changes from a stray click on a list page. Payment should only be marked paid
+  after checking the real GCash / bank transaction history, never from a screenshot alone.
+{% endcomment %}
+{% block object-tools-items %}
+  {% if change and original and perms.orders.change_order %}
+    {% if original.payment_status != "paid" %}
+    <li>
+      <form method="post" action="{% url 'admin:orders_order_mark_paid' original.pk %}" style="display:inline"
+            onsubmit="return confirm('Confirm you have checked the actual GCash/bank/COD payment for this order.');">
+        {% csrf_token %}
+        <button type="submit" class="button" style="background:#10b981;color:#fff;border:0;cursor:pointer;">Mark as Paid</button>
+      </form>
+    </li>
+    {% endif %}
+    {% if original.order_status != "shipped" and original.order_status != "cancelled" %}
+    <li>
+      <form method="post" action="{% url 'admin:orders_order_mark_shipped' original.pk %}" style="display:inline">
+        {% csrf_token %}
+        <button type="submit" class="button" style="background:#06b6d4;color:#fff;border:0;cursor:pointer;">Mark as Shipped</button>
+      </form>
+    </li>
+    {% endif %}
+  {% endif %}
+  {{ block.super }}
+{% endblock %}

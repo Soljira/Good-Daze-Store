@@ -1,5 +1,8 @@
-from decimal import Decimal
+import uuid
+
+from django.conf import settings
 from django.contrib import messages
+from django.core.cache import cache
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import NoReverseMatch, reverse
@@ -33,6 +36,14 @@ def checkout(request):
     - POST: Process checkout, deduct stock atomically, redirect to confirmation
     - Catches stock/validation ValueError and displays error message
     """
+    # Resubmitted form (back button / double tap) whose order already exists: show that order.
+    if request.method == 'POST':
+        submitted_token = (request.POST.get('checkout_token') or '').strip()
+        if submitted_token:
+            existing = Order.objects.filter(checkout_token=submitted_token).first()
+            if existing:
+                return redirect('orders:order_confirmation', reference_number=existing.reference_number)
+
     cart = Cart(request)
     if len(cart) == 0:
         messages.warning(request, "Your cart is empty. Please add items before checking out.")
@@ -56,6 +67,7 @@ def checkout(request):
                 initial = request.user.profile.as_checkout_initial()
             except Exception:
                 pass
+        initial['checkout_token'] = uuid.uuid4().hex
         form = CheckoutForm(initial=initial)
 
     context = {
@@ -63,8 +75,8 @@ def checkout(request):
         'cart': cart,
         'cart_items': list(cart),
         'subtotal': cart.get_subtotal(),
-        'shipping_fee_courier': Decimal('150.00'),
-        'shipping_fee_meetup': Decimal('0.00'),
+        'shipping_fee_courier': settings.SHIPPING_FEE_COURIER,
+        'shipping_fee_meetup': settings.SHIPPING_FEE_MEETUP,
     }
     return render(request, 'orders/checkout.html', context)
 
@@ -88,13 +100,7 @@ def order_confirmation(request, reference_number):
         'order': order,
         'items': order.items.all(),
         'payment_ref_form': payment_ref_form,
-        # GCash placeholder details — client to replace with real account
-        'gcash_number': '0917 123 4567',
-        'gcash_account_name': 'Good Daze Clothing',
-        # Bank Transfer placeholder details — client to replace with real account
-        'bank_name': 'BDO Unibank',
-        'bank_account_number': '1234-5678-9012',
-        'bank_account_name': 'Good Daze Clothing',
+        **settings.PAYMENT_DETAILS,
     }
     return render(request, 'orders/order_confirmation.html', context)
 
@@ -132,6 +138,11 @@ def submit_payment_reference(request, reference_number):
     return redirect('orders:order_confirmation', reference_number=ref)
 
 
+def _lookup_throttle_key(request):
+    ip = request.META.get('REMOTE_ADDR', 'unknown')
+    return f'order-lookup-attempts:{ip}'
+
+
 def order_status_lookup(request):
     """
     Allow customers to check their order status by providing:
@@ -142,6 +153,16 @@ def order_status_lookup(request):
     searched = False
 
     if request.method == 'POST':
+        key = _lookup_throttle_key(request)
+        attempts = cache.get(key, 0)
+        if attempts >= settings.ORDER_LOOKUP_MAX_ATTEMPTS:
+            messages.error(request, "Too many lookup attempts. Please wait a few minutes and try again.")
+            return render(request, 'orders/order_status.html', {
+                'form': OrderStatusLookupForm(),
+                'order': None,
+                'searched': False,
+            }, status=429)
+
         form = OrderStatusLookupForm(request.POST)
         if form.is_valid():
             searched = True
@@ -156,6 +177,8 @@ def order_status_lookup(request):
             ).first()
 
             if not order:
+                # Count only failed lookups toward the limit
+                cache.set(key, attempts + 1, settings.ORDER_LOOKUP_WINDOW_SECONDS)
                 messages.error(
                     request,
                     "No order found matching the provided reference number and phone number. "

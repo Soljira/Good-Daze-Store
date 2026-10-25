@@ -1800,3 +1800,14 @@ input, select, textarea, button {
 
 .qty-add__input:focus { outline: none; border-color: var(--color-accent); }
 
+
+/* Sign Out button in the nav (a POST form, since logout must not be a GET link) */
+.site-nav__logout { display: inline; margin: 0; }
+.site-nav__logout-btn {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+}

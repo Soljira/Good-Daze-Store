@@ -1,7 +1,7 @@
 from decimal import Decimal
 import secrets
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
 
 
 def generate_reference_number():
@@ -141,6 +141,8 @@ class Order(models.Model):
 
     # Fulfillment extras and administration
     tracking_number = models.CharField(max_length=100, blank=True, default='')
+    # One-time token from the checkout form; makes double-submits/back-button resubmits idempotent.
+    checkout_token = models.CharField(max_length=64, unique=True, null=True, blank=True, editable=False)
     admin_notes = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -161,24 +163,27 @@ class Order(models.Model):
                 ref = generate_reference_number()
             self.reference_number = ref
 
-        # Stock restoration when order_status transitions to 'cancelled'
-        # Only triggered on updates (pk exists), not on initial creation
+        # Stock is restored (once) when order_status transitions to 'cancelled'.
+        # Only applies to updates, not initial creation.
+        restore_stock = False
         if self.pk:
-            try:
-                previous = Order.objects.get(pk=self.pk)
-                if (
-                    previous.order_status != Order.ORDER_STATUS_CANCELLED
-                    and self.order_status == Order.ORDER_STATUS_CANCELLED
-                ):
-                    # Restore stock for each item atomically
-                    for item in self.items.select_related('variant'):
-                        if item.variant is not None:
-                            item.variant.stock_quantity += item.quantity
-                            item.variant.save(update_fields=['stock_quantity'])
-            except Order.DoesNotExist:
-                pass
+            previous = Order.objects.filter(pk=self.pk).values_list('order_status', flat=True).first()
+            if (
+                previous is not None
+                and previous != Order.ORDER_STATUS_CANCELLED
+                and self.order_status == Order.ORDER_STATUS_CANCELLED
+            ):
+                restore_stock = True
 
-        super().save(*args, **kwargs)
+        with transaction.atomic():
+            if restore_stock:
+                from catalog.models import ProductVariant
+                for item in self.items.exclude(variant__isnull=True):
+                    # Lock the variant row (not joined with items) to avoid lost updates
+                    variant = ProductVariant.objects.select_for_update().get(pk=item.variant_id)
+                    variant.stock_quantity += item.quantity
+                    variant.save(update_fields=['stock_quantity'])
+            super().save(*args, **kwargs)
 
     def get_items_subtotal(self):
         """Calculate and return subtotal of all items in this order."""

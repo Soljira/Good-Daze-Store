@@ -12,6 +12,7 @@
     <div class="checkout-form">
       <form method="post" id="checkoutForm">
         {% csrf_token %}
+        {{ form.checkout_token }}
 
         <!-- Customer Information -->
         <div class="form-section">

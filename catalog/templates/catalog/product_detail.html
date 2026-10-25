@@ -106,6 +106,17 @@
 
       <p id="noVariantMsg" class="variant-selector__hint">Select a size to continue.</p>
 
+      <!-- Material & Fit -->
+      {% if product.material or product.fit_notes %}
+      <div class="product-info__material">
+        <h2 style="font-size:1rem;font-weight:600;margin-bottom:var(--space-sm);">Material &amp; Fit</h2>
+        <ul style="color:var(--color-text-muted);line-height:1.7;list-style:none;padding:0;margin:0 0 var(--space-md);">
+          {% if product.material %}<li><strong>Material:</strong> {{ product.material }}</li>{% endif %}
+          {% if product.fit_notes %}<li><strong>Fit:</strong> {{ product.fit_notes }}</li>{% endif %}
+        </ul>
+      </div>
+      {% endif %}
+
       <!-- Description -->
       {% if product.description %}
       <div class="product-info__description">

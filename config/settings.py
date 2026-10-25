@@ -1,4 +1,5 @@
 import os
+from decimal import Decimal
 from pathlib import Path
 from decouple import config, Csv
 
@@ -175,3 +176,35 @@ if not DEBUG:
     SECURE_BROWSER_XSS_FILTER = True
     X_FRAME_OPTIONS = 'DENY'
     SECURE_CONTENT_TYPE_NOSNIFF = True
+
+
+# Store configuration — set these via environment variables before launch.
+SHIPPING_FEE_COURIER = config('SHIPPING_FEE_COURIER', default='150.00', cast=Decimal)
+SHIPPING_FEE_MEETUP = Decimal('0.00')
+
+PAYMENT_DETAILS = {
+    'gcash_number': config('GCASH_NUMBER', default='0917 123 4567'),
+    'gcash_account_name': config('GCASH_ACCOUNT_NAME', default='Good Daze Clothing'),
+    'bank_name': config('BANK_NAME', default='BDO Unibank'),
+    'bank_account_number': config('BANK_ACCOUNT_NUMBER', default='1234-5678-9012'),
+    'bank_account_name': config('BANK_ACCOUNT_NAME', default='Good Daze Clothing'),
+}
+
+# Order-status lookup abuse protection (per client IP)
+ORDER_LOOKUP_MAX_ATTEMPTS = config('ORDER_LOOKUP_MAX_ATTEMPTS', default=10, cast=int)
+ORDER_LOOKUP_WINDOW_SECONDS = config('ORDER_LOOKUP_WINDOW_SECONDS', default=900, cast=int)
+
+# Stock level at or below which a variant is shown as "low stock" (storefront + admin)
+LOW_STOCK_THRESHOLD = config('LOW_STOCK_THRESHOLD', default=3, cast=int)
+
+# Public contact details shown on the Contact page
+CONTACT_EMAIL = config('CONTACT_EMAIL', default='gooddaze@email.com')
+CONTACT_PHONE = config('CONTACT_PHONE', default='+63 917 123 4567')
+
+# Dummy values shipped in the repo; `manage.py check --deploy` warns if any are still in use.
+STORE_PLACEHOLDER_VALUES = {
+    '0917 123 4567', '1234-5678-9012', 'gooddaze@email.com', '+63 917 123 4567',
+}
+
+# Name of the limited-permission group for the store owner/staff (created on migrate).
+STORE_STAFF_GROUP = 'Store Staff'

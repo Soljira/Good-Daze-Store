@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.contrib import admin
 from django.utils.html import format_html
 from .models import Category, Product, ProductVariant, ProductImage
@@ -34,7 +35,7 @@ class ProductAdmin(admin.ModelAdmin):
     inlines = [ProductVariantInline, ProductImageInline]
     fieldsets = (
         (None, {
-            "fields": ("name", "slug", "category", "description"),
+            "fields": ("name", "slug", "category", "description", "material", "fit_notes"),
         }),
         ("Pricing & Status", {
             "fields": ("base_price", "is_published"),
@@ -48,18 +49,18 @@ class LowStockFilter(admin.SimpleListFilter):
 
     def lookups(self, request, model_admin):
         return [
-            ('low', 'Low Stock (≤ 3)'),
+            ('low', f'Low Stock (≤ {settings.LOW_STOCK_THRESHOLD})'),
             ('out', 'Out of Stock'),
-            ('ok', 'In Stock (> 3)'),
+            ('ok', f'In Stock (> {settings.LOW_STOCK_THRESHOLD})'),
         ]
 
     def queryset(self, request, queryset):
         if self.value() == 'out':
             return queryset.filter(stock_quantity=0)
         elif self.value() == 'low':
-            return queryset.filter(stock_quantity__gt=0, stock_quantity__lte=3)
+            return queryset.filter(stock_quantity__gt=0, stock_quantity__lte=settings.LOW_STOCK_THRESHOLD)
         elif self.value() == 'ok':
-            return queryset.filter(stock_quantity__gt=3)
+            return queryset.filter(stock_quantity__gt=settings.LOW_STOCK_THRESHOLD)
         return queryset
 
 
@@ -80,6 +81,6 @@ class ProductVariantAdmin(admin.ModelAdmin):
     def stock_level_badge(self, obj):
         if obj.stock_quantity == 0:
             return format_html('<span style="color:#ef4444;font-weight:700;">Out of Stock</span>')
-        elif obj.stock_quantity <= 3:
+        elif obj.stock_quantity <= settings.LOW_STOCK_THRESHOLD:
             return format_html('<span style="color:#f59e0b;font-weight:700;">Low ({})</span>', obj.stock_quantity)
         return format_html('<span style="color:#10b981;">In Stock ({})</span>', obj.stock_quantity)

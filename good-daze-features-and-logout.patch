@@ -1,0 +1,1280 @@
+diff --git a/.gitignore b/.gitignore
+index 13117b0..64786f9 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -6,3 +6,4 @@ __pycache__/
+ db.sqlite3
+ staticfiles/
+ media/
++backups/
+diff --git a/MEMORY.md b/MEMORY.md
+index 7d831b3..e640d32 100644
+--- a/MEMORY.md
++++ b/MEMORY.md
+@@ -7,7 +7,7 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
+ - Current phase: Phase 1 MVP — ready for production deployment and client testing
+ - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
+-- Blocked by: None (all 53 tests pass; `manage.py check --deploy` clean for production with proper env vars)
++- Blocked by: None (all 85 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+ 
+ ## Decisions
+ 
+@@ -32,6 +32,13 @@ Update this after major decisions, completed phases, or bugs that future agents
+ 
+ ## Known Issues / Gotchas
+ 
++- **Sign Out is a POST form in the nav** (Django 5 LogoutView rejects GET). Staff/admin sessions end on browser close (`accounts/signals.py`); buyers stay logged in. Admin and storefront share one session cookie by design.
++- **Checkout is idempotent via `Order.checkout_token`** (hidden form field). Never remove it from `checkout.html`.
++- **Store Staff group** (`accounts/staff_group.py`) is rebuilt after every `migrate`; give the client Staff + this group, never Superuser.
++- Order confirmation email is sent via `transaction.on_commit`; failures are logged, never raised. Tests need `captureOnCommitCallbacks(execute=True)`.
++- `manage.py check --deploy` now warns (`gooddaze.W001`) while placeholder GCash/bank/contact values are still configured.
++- Low-stock threshold: `LOW_STOCK_THRESHOLD` env var (default 3).
++
+ - **Cancel restores stock via `Order.save()` only** — never restore stock manually in admin actions/views (an earlier admin action did both and double-restored). Covered by `CancelRestoresStockOnceTests`.
+ - Shipping fee and GCash/bank details now come from settings/env (`SHIPPING_FEE_COURIER`, `GCASH_NUMBER`, `GCASH_ACCOUNT_NAME`, `BANK_NAME`, `BANK_ACCOUNT_NUMBER`, `BANK_ACCOUNT_NAME`) — set real values before launch.
+ - Order-status lookup is throttled per IP (`ORDER_LOOKUP_MAX_ATTEMPTS` / `ORDER_LOOKUP_WINDOW_SECONDS`); uses the default cache (per-process LocMem unless a shared cache is configured).
+@@ -87,8 +94,13 @@ Update this after major decisions, completed phases, or bugs that future agents
+ - [x] WhiteNoise for production static files
+ - [x] dj-database-url for PostgreSQL in production
+ - [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
+-- [x] Full test coverage: 53 tests (accounts, cart, catalog, orders, storefront)
++- [x] Full test coverage: 85 tests (accounts, cart, catalog, orders, storefront)
+ - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
++- [x] Sign Out in nav; staff sessions end on browser close
++- [x] Product material/fit fields + display; category breadcrumb
++- [x] Idempotent checkout; order confirmation email; configurable low-stock threshold
++- [x] Explicit Mark as Paid / Mark as Shipped buttons on the order page (bulk mark-paid removed)
++- [x] Least-privilege "Store Staff" group; placeholder deploy check; admin guide (docs/ADMIN-GUIDE.md); backup script
+ - [ ] Deploy to free-tier hosting
+ - [ ] Load real product data (images, descriptions, prices)
+ - [ ] End-to-end test orders (3–5 with client)
+diff --git a/accounts/apps.py b/accounts/apps.py
+index a1c0edf..6ad48b9 100644
+--- a/accounts/apps.py
++++ b/accounts/apps.py
+@@ -7,3 +7,12 @@ class AccountsConfig(AppConfig):
+ 
+     def ready(self):
+         import accounts.signals  # noqa: F401 – connect signals on startup
++        from django.db.models.signals import post_migrate
++        from .staff_group import ensure_store_staff_group
++
++        def _create_group(sender, using='default', **kwargs):
++            # Run once, after the last project app has been migrated
++            if sender.name == 'accounts':
++                ensure_store_staff_group(using=using)
++
++        post_migrate.connect(_create_group, dispatch_uid='accounts.ensure_store_staff_group')
+diff --git a/accounts/management/__init__.py b/accounts/management/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/accounts/management/commands/__init__.py b/accounts/management/commands/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/accounts/management/commands/setup_store_staff.py b/accounts/management/commands/setup_store_staff.py
+new file mode 100644
+index 0000000..6949ce7
+--- /dev/null
++++ b/accounts/management/commands/setup_store_staff.py
+@@ -0,0 +1,11 @@
++from django.core.management.base import BaseCommand
++
++from accounts.staff_group import ensure_store_staff_group
++
++
++class Command(BaseCommand):
++    help = 'Create or refresh the limited "Store Staff" permission group (also runs after every migrate).'
++
++    def handle(self, *args, **options):
++        group = ensure_store_staff_group()
++        self.stdout.write(self.style.SUCCESS(f'Group "{group.name}" ready with {group.permissions.count()} permissions.'))
+diff --git a/accounts/signals.py b/accounts/signals.py
+index 54af68a..f01ebe6 100644
+--- a/accounts/signals.py
++++ b/accounts/signals.py
+@@ -1,4 +1,5 @@
+ from django.contrib.auth.models import User
++from django.contrib.auth.signals import user_logged_in
+ from django.db.models.signals import post_save
+ from django.dispatch import receiver
+ from .models import UserProfile
+@@ -9,3 +10,13 @@ def create_or_update_user_profile(sender, instance, created, **kwargs):
+     """Automatically create a UserProfile whenever a new User is saved."""
+     if created:
+         UserProfile.objects.get_or_create(user=instance)
++
++
++@receiver(user_logged_in)
++def staff_sessions_end_on_browser_close(sender, request, user, **kwargs):
++    """
++    Staff/admin sessions must not persist across browser restarts, so the storefront
++    always opens as a guest. (Buyers keep the normal long-lived session.)
++    """
++    if request is not None and (user.is_staff or user.is_superuser):
++        request.session.set_expiry(0)
+diff --git a/accounts/staff_group.py b/accounts/staff_group.py
+new file mode 100644
+index 0000000..c894251
+--- /dev/null
++++ b/accounts/staff_group.py
+@@ -0,0 +1,32 @@
++"""Limited-permission group for the store owner / staff (PRD: least privilege, not superuser)."""
++from django.apps import apps as global_apps
++from django.conf import settings
++from django.contrib.auth.management import create_permissions
++from django.contrib.auth.models import Group, Permission
++
++# model -> actions the group may perform
++STAFF_PERMISSIONS = {
++    ('catalog', 'category'): ('add', 'change', 'delete', 'view'),
++    ('catalog', 'product'): ('add', 'change', 'delete', 'view'),
++    ('catalog', 'productvariant'): ('add', 'change', 'delete', 'view'),
++    ('catalog', 'productimage'): ('add', 'change', 'delete', 'view'),
++    # Orders are records: staff can view and update them, but never add or delete them.
++    ('orders', 'order'): ('change', 'view'),
++    ('orders', 'orderitem'): ('view',),
++}
++
++
++def ensure_store_staff_group(using='default', **kwargs):
++    """Create/refresh the group. Safe to run repeatedly (called after every migrate)."""
++    for label in ('catalog', 'orders'):
++        create_permissions(global_apps.get_app_config(label), verbosity=0, using=using, apps=global_apps)
++
++    group, _ = Group.objects.using(using).get_or_create(name=settings.STORE_STAFF_GROUP)
++    wanted = []
++    for (app_label, model), actions in STAFF_PERMISSIONS.items():
++        codenames = [f'{action}_{model}' for action in actions]
++        wanted += list(Permission.objects.using(using).filter(
++            content_type__app_label=app_label, codename__in=codenames,
++        ))
++    group.permissions.set(wanted)
++    return group
+diff --git a/accounts/tests.py b/accounts/tests.py
+index f825955..9b2b13a 100644
+--- a/accounts/tests.py
++++ b/accounts/tests.py
+@@ -102,3 +102,44 @@ class ProfileEditTests(TestCase):
+         self.assertEqual(response.status_code, 302)
+         self.user.profile.refresh_from_db()
+         self.assertEqual(self.user.profile.city, 'Testville')
++
++
++# --- Sign Out / guest-by-default behaviour ---
++class SignOutAndSessionTests(TestCase):
++    def setUp(self):
++        self.buyer = User.objects.create_user('buyer', 'b@example.com', 'pw12345!')
++        self.staff = User.objects.create_user('boss', 'boss@example.com', 'pw12345!', is_staff=True)
++
++    def test_guest_sees_sign_in_and_no_sign_out(self):
++        resp = self.client.get(reverse('storefront:home'))
++        self.assertContains(resp, 'Sign In')
++        self.assertNotContains(resp, 'Sign Out')
++
++    def test_buyer_and_staff_see_sign_out_in_nav(self):
++        for user in (self.buyer, self.staff):
++            self.client.force_login(user)
++            self.assertContains(self.client.get(reverse('storefront:home')), 'Sign Out')
++
++    def test_sign_out_returns_to_guest_view(self):
++        self.client.force_login(self.staff)
++        resp = self.client.post(reverse('accounts:logout'))
++        self.assertEqual(resp.status_code, 302)
++        home = self.client.get(reverse('storefront:home'))
++        self.assertNotContains(home, 'Admin Panel')
++        self.assertContains(home, 'Sign In')
++
++    def test_logout_is_post_only(self):
++        self.client.force_login(self.staff)
++        self.assertEqual(self.client.get(reverse('accounts:logout')).status_code, 405)
++
++    def test_staff_session_ends_when_browser_closes(self):
++        self.client.post(reverse('accounts:login'), {'username': 'boss', 'password': 'pw12345!'})
++        self.assertTrue(self.client.session.get_expire_at_browser_close())
++
++    def test_admin_login_also_ends_on_browser_close(self):
++        self.client.post('/admin/login/', {'username': 'boss', 'password': 'pw12345!', 'next': '/admin/'})
++        self.assertTrue(self.client.session.get_expire_at_browser_close())
++
++    def test_buyer_session_stays_persistent(self):
++        self.client.post(reverse('accounts:login'), {'username': 'buyer', 'password': 'pw12345!'})
++        self.assertFalse(self.client.session.get_expire_at_browser_close())
+diff --git a/catalog/admin.py b/catalog/admin.py
+index 64ee151..5bb4921 100644
+--- a/catalog/admin.py
++++ b/catalog/admin.py
+@@ -1,3 +1,4 @@
++from django.conf import settings
+ from django.contrib import admin
+ from django.utils.html import format_html
+ from .models import Category, Product, ProductVariant, ProductImage
+@@ -34,7 +35,7 @@ class ProductAdmin(admin.ModelAdmin):
+     inlines = [ProductVariantInline, ProductImageInline]
+     fieldsets = (
+         (None, {
+-            "fields": ("name", "slug", "category", "description"),
++            "fields": ("name", "slug", "category", "description", "material", "fit_notes"),
+         }),
+         ("Pricing & Status", {
+             "fields": ("base_price", "is_published"),
+@@ -48,18 +49,18 @@ class LowStockFilter(admin.SimpleListFilter):
+ 
+     def lookups(self, request, model_admin):
+         return [
+-            ('low', 'Low Stock (≤ 3)'),
++            ('low', f'Low Stock (≤ {settings.LOW_STOCK_THRESHOLD})'),
+             ('out', 'Out of Stock'),
+-            ('ok', 'In Stock (> 3)'),
++            ('ok', f'In Stock (> {settings.LOW_STOCK_THRESHOLD})'),
+         ]
+ 
+     def queryset(self, request, queryset):
+         if self.value() == 'out':
+             return queryset.filter(stock_quantity=0)
+         elif self.value() == 'low':
+-            return queryset.filter(stock_quantity__gt=0, stock_quantity__lte=3)
++            return queryset.filter(stock_quantity__gt=0, stock_quantity__lte=settings.LOW_STOCK_THRESHOLD)
+         elif self.value() == 'ok':
+-            return queryset.filter(stock_quantity__gt=3)
++            return queryset.filter(stock_quantity__gt=settings.LOW_STOCK_THRESHOLD)
+         return queryset
+ 
+ 
+@@ -80,6 +81,6 @@ class ProductVariantAdmin(admin.ModelAdmin):
+     def stock_level_badge(self, obj):
+         if obj.stock_quantity == 0:
+             return format_html('<span style="color:#ef4444;font-weight:700;">Out of Stock</span>')
+-        elif obj.stock_quantity <= 3:
++        elif obj.stock_quantity <= settings.LOW_STOCK_THRESHOLD:
+             return format_html('<span style="color:#f59e0b;font-weight:700;">Low ({})</span>', obj.stock_quantity)
+         return format_html('<span style="color:#10b981;">In Stock ({})</span>', obj.stock_quantity)
+diff --git a/catalog/management/commands/seed_sample_products.py b/catalog/management/commands/seed_sample_products.py
+index 5b66ab9..789a51e 100644
+--- a/catalog/management/commands/seed_sample_products.py
++++ b/catalog/management/commands/seed_sample_products.py
+@@ -33,6 +33,8 @@ STANDARD_SIZES = ['S', 'M', 'L', 'XL']
+ SAMPLE_PRODUCTS = [
+     {
+         'slug': 'sample-good-daze-logo-tee',
++        'material': "100% combed cotton, 240gsm",
++        'fit': "Boxy fit. Model is 175 cm wearing M.",
+         'name': 'Good Daze Logo Tee',
+         'category': 'tees',
+         'price': '599.00',
+@@ -44,6 +46,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-sunset-graphic-tee',
++        'material': "100% cotton, 220gsm",
++        'fit': "Oversized fit. Size down for a regular fit.",
+         'name': 'Sunset Graphic Tee',
+         'category': 'tees',
+         'price': '649.00',
+@@ -55,6 +59,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-everyday-hoodie',
++        'material': "80% cotton / 20% polyester fleece, 330gsm",
++        'fit': "Relaxed fit. True to size.",
+         'name': 'Everyday Hoodie',
+         'category': 'hoodies',
+         'price': '1499.00',
+@@ -68,6 +74,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-zip-up-hoodie',
++        'material': "Cotton-poly fleece, brushed interior, 380gsm",
++        'fit': "Regular fit. Take your usual size.",
+         'name': 'Zip-Up Hoodie',
+         'category': 'hoodies',
+         'price': '1699.00',
+@@ -79,6 +87,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-cargo-shorts',
++        'material': "100% cotton twill",
++        'fit': "Relaxed fit. Waist sizes in inches.",
+         'name': 'Cargo Shorts',
+         'category': 'bottoms',
+         'price': '999.00',
+@@ -90,6 +100,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-sweat-shorts',
++        'material': "100% cotton French terry, 320gsm",
++        'fit': "Regular fit with drawcord.",
+         'name': 'Sweat Shorts',
+         'category': 'bottoms',
+         'price': '799.00',
+@@ -101,6 +113,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-dad-cap',
++        'material': "100% washed cotton",
++        'fit': "Adjustable strap, one size fits most.",
+         'name': 'Good Daze Dad Cap',
+         'category': 'accessories',
+         'price': '449.00',
+@@ -112,6 +126,8 @@ SAMPLE_PRODUCTS = [
+     },
+     {
+         'slug': 'sample-tote-bag',
++        'material': "12oz natural cotton canvas",
++        'fit': "Approx. 38 x 40 cm.",
+         'name': 'Canvas Tote Bag',
+         'category': 'accessories',
+         'price': '349.00',
+@@ -124,6 +140,8 @@ SAMPLE_PRODUCTS = [
+     {
+         # Unpublished: lets you verify drafts stay hidden from the storefront.
+         'slug': 'sample-upcoming-drop-jacket',
++        'material': "Nylon shell, cotton lining",
++        'fit': "Boxy fit.",
+         'name': 'Upcoming Drop – Coach Jacket',
+         'category': 'hoodies',
+         'price': '2199.00',
+@@ -178,6 +196,8 @@ class Command(BaseCommand):
+                     'category': categories[spec['category']],
+                     'description': spec['description'],
+                     'base_price': Decimal(spec['price']),
++                    'material': spec.get('material', ''),
++                    'fit_notes': spec.get('fit', ''),
+                     'is_published': spec.get('published', True),
+                 },
+             )
+diff --git a/catalog/migrations/0003_product_fit_notes_product_material.py b/catalog/migrations/0003_product_fit_notes_product_material.py
+new file mode 100644
+index 0000000..7206259
+--- /dev/null
++++ b/catalog/migrations/0003_product_fit_notes_product_material.py
+@@ -0,0 +1,23 @@
++# Generated by Django 5.2.18 on 2026-10-25 05:11
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('catalog', '0002_rename_price_product_base_price_and_more'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='product',
++            name='fit_notes',
++            field=models.CharField(blank=True, default='', help_text='e.g. "Boxy fit, model is 5\'9" wearing M". Shown on the product page.', max_length=255, verbose_name='Fit notes'),
++        ),
++        migrations.AddField(
++            model_name='product',
++            name='material',
++            field=models.CharField(blank=True, default='', help_text='e.g. "100% cotton, 240gsm". Shown on the product page.', max_length=255),
++        ),
++    ]
+diff --git a/catalog/models.py b/catalog/models.py
+index 33a1d15..071cdd2 100644
+--- a/catalog/models.py
++++ b/catalog/models.py
+@@ -1,3 +1,4 @@
++from django.conf import settings
+ from django.db import models
+ from cloudinary.models import CloudinaryField
+ 
+@@ -25,6 +26,15 @@ class Product(models.Model):
+     slug = models.SlugField(max_length=255, unique=True)
+     description = models.TextField(blank=True)
+     base_price = models.DecimalField(max_digits=10, decimal_places=2)
++    material = models.CharField(
++        max_length=255, blank=True, default='',
++        help_text='e.g. "100% cotton, 240gsm". Shown on the product page.',
++    )
++    fit_notes = models.CharField(
++        max_length=255, blank=True, default='',
++        verbose_name='Fit notes',
++        help_text='e.g. "Boxy fit, model is 5\'9" wearing M". Shown on the product page.',
++    )
+     is_published = models.BooleanField(default=True)
+     created_at = models.DateTimeField(auto_now_add=True)
+ 
+@@ -81,7 +91,7 @@ class ProductVariant(models.Model):
+         """Human-readable stock status for templates."""
+         if self.stock_quantity == 0:
+             return "out_of_stock"
+-        elif self.stock_quantity <= 3:
++        elif self.stock_quantity <= settings.LOW_STOCK_THRESHOLD:
+             return "low_stock"
+         return "in_stock"
+ 
+diff --git a/catalog/templates/catalog/product_detail.html b/catalog/templates/catalog/product_detail.html
+index 326e9ff..aeadb38 100644
+--- a/catalog/templates/catalog/product_detail.html
++++ b/catalog/templates/catalog/product_detail.html
+@@ -106,6 +106,17 @@
+ 
+       <p id="noVariantMsg" class="variant-selector__hint">Select a size to continue.</p>
+ 
++      <!-- Material & Fit -->
++      {% if product.material or product.fit_notes %}
++      <div class="product-info__material">
++        <h2 style="font-size:1rem;font-weight:600;margin-bottom:var(--space-sm);">Material &amp; Fit</h2>
++        <ul style="color:var(--color-text-muted);line-height:1.7;list-style:none;padding:0;margin:0 0 var(--space-md);">
++          {% if product.material %}<li><strong>Material:</strong> {{ product.material }}</li>{% endif %}
++          {% if product.fit_notes %}<li><strong>Fit:</strong> {{ product.fit_notes }}</li>{% endif %}
++        </ul>
++      </div>
++      {% endif %}
++
+       <!-- Description -->
+       {% if product.description %}
+       <div class="product-info__description">
+diff --git a/catalog/templates/catalog/product_list.html b/catalog/templates/catalog/product_list.html
+index 7902b79..f10269a 100644
+--- a/catalog/templates/catalog/product_list.html
++++ b/catalog/templates/catalog/product_list.html
+@@ -7,6 +7,18 @@
+ 
+ {% block content %}
+ <section class="catalog-section">
++  <nav class="breadcrumb" aria-label="Breadcrumb">
++    <a href="{% url 'storefront:home' %}">Home</a>
++    <span class="breadcrumb__sep">›</span>
++    {% if current_category %}
++      <a href="{% url 'catalog:product_list' %}">Products</a>
++      <span class="breadcrumb__sep">›</span>
++      <span class="breadcrumb__current">{{ current_category.name }}</span>
++    {% else %}
++      <span class="breadcrumb__current">Products</span>
++    {% endif %}
++  </nav>
++
+   <h1 class="page-title">
+     {% if current_category %}{{ current_category.name }}{% else %}All Products{% endif %}
+   </h1>
+diff --git a/catalog/tests.py b/catalog/tests.py
+index c70febe..b867154 100644
+--- a/catalog/tests.py
++++ b/catalog/tests.py
+@@ -126,3 +126,42 @@ class SeedSampleProductsTests(TestCase):
+     def test_refuses_in_production_without_force(self):
+         with self.assertRaises(CommandError):
+             call_command('seed_sample_products', verbosity=0)
++
++
++# --- Material & fit, category breadcrumb, configurable low-stock threshold ---
++class ProductPageFeatureTests(TestCase):
++    def setUp(self):
++        from decimal import Decimal
++        from catalog.models import Category, Product, ProductVariant
++        self.cat = Category.objects.create(name='Tees', slug='tees')
++        self.product = Product.objects.create(
++            category=self.cat, name='Logo Tee', slug='logo-tee', base_price=Decimal('599'), is_published=True,
++            material='100% cotton, 240gsm', fit_notes='Boxy fit',
++        )
++        self.variant = ProductVariant.objects.create(product=self.product, sku='LT-M', size='M', stock_quantity=10)
++
++    def test_detail_page_shows_material_and_fit(self):
++        resp = self.client.get('/products/logo-tee/')
++        self.assertContains(resp, '100% cotton, 240gsm')
++        self.assertContains(resp, 'Boxy fit')
++
++    def test_detail_page_hides_material_block_when_empty(self):
++        self.product.material = ''
++        self.product.fit_notes = ''
++        self.product.save()
++        self.assertNotContains(self.client.get('/products/logo-tee/'), 'Material &amp; Fit')
++
++    def test_category_page_has_breadcrumb(self):
++        resp = self.client.get('/category/tees/')
++        self.assertContains(resp, 'aria-label="Breadcrumb"')
++
++    @override_settings(LOW_STOCK_THRESHOLD=6)
++    def test_low_stock_threshold_is_configurable(self):
++        self.variant.stock_quantity = 5
++        self.variant.save()
++        self.assertEqual(self.variant.stock_status, 'low_stock')
++
++    def test_default_threshold_keeps_five_in_stock(self):
++        self.variant.stock_quantity = 5
++        self.variant.save()
++        self.assertEqual(self.variant.stock_status, 'in_stock')
+diff --git a/config/settings.py b/config/settings.py
+index 78617e7..e73a6f9 100644
+--- a/config/settings.py
++++ b/config/settings.py
+@@ -193,3 +193,18 @@ PAYMENT_DETAILS = {
+ # Order-status lookup abuse protection (per client IP)
+ ORDER_LOOKUP_MAX_ATTEMPTS = config('ORDER_LOOKUP_MAX_ATTEMPTS', default=10, cast=int)
+ ORDER_LOOKUP_WINDOW_SECONDS = config('ORDER_LOOKUP_WINDOW_SECONDS', default=900, cast=int)
++
++# Stock level at or below which a variant is shown as "low stock" (storefront + admin)
++LOW_STOCK_THRESHOLD = config('LOW_STOCK_THRESHOLD', default=3, cast=int)
++
++# Public contact details shown on the Contact page
++CONTACT_EMAIL = config('CONTACT_EMAIL', default='gooddaze@email.com')
++CONTACT_PHONE = config('CONTACT_PHONE', default='+63 917 123 4567')
++
++# Dummy values shipped in the repo; `manage.py check --deploy` warns if any are still in use.
++STORE_PLACEHOLDER_VALUES = {
++    '0917 123 4567', '1234-5678-9012', 'gooddaze@email.com', '+63 917 123 4567',
++}
++
++# Name of the limited-permission group for the store owner/staff (created on migrate).
++STORE_STAFF_GROUP = 'Store Staff'
+diff --git a/docs/ADMIN-GUIDE.md b/docs/ADMIN-GUIDE.md
+new file mode 100644
+index 0000000..ec15765
+--- /dev/null
++++ b/docs/ADMIN-GUIDE.md
+@@ -0,0 +1,33 @@
++# Good Daze — Store Owner Guide (1 page)
++
++Admin address: **your-site-address/admin/**. Always click **Log out** (top right in admin) or **Sign Out**
++(site menu) when you're done, especially on a shared device. Your admin login also ends when you close the browser.
++
++## Your daily routine
++1. **Admin → Orders.** New orders show *Pending*. Use the filters on the right (status, payment, fulfillment).
++2. **Check the payment yourself.**
++   - **GCash / bank transfer:** open your real GCash/bank transaction history and find the amount and the customer's
++     reference number. **Never mark an order paid from a screenshot alone.**
++   - **COD:** leave as *Unpaid* until the cash is collected.
++3. Open the order. Click **Mark as Paid** (only after step 2) and/or **Mark as Shipped**. Then fill in the
++   **Courier** and **Tracking number** (or the **Meetup details**) and press **Save**. Customers see these on *Track Order*.
++4. To cancel an order, set its **Order status** to *Cancelled* and Save (or use *Actions → Cancel selected orders*).
++   Stock is returned automatically, once.
++
++## Products and stock
++- **Admin → Products → Add product.** Fill in name, category, price, **Material** and **Fit notes**, then add one
++  **variant** row per size/color (each with its own SKU and stock) and upload photos below. Tick **Is published** to show it.
++- Quick stock changes: **Admin → Product variants** — edit the *Stock quantity* column and Save.
++  Filter **Stock Level → Low Stock** to see what needs restocking.
++- A product with *Is published* unticked is hidden from the shop (use it for upcoming drops).
++
++## What the customer gets
++Order reference (e.g. `GD-A3F2B91C`) on screen, plus an email if they entered one. They track the order with
++reference + phone number.
++
++## Adding a helper (not a full admin)
++Admin → Users → Add user → tick **Staff status** → under *Groups* pick **Store Staff** → Save. Do **not** tick
++*Superuser*. Store Staff can manage products and update orders, but cannot delete orders or manage users.
++
++## If something looks wrong
++Don't edit totals or delete orders. Note the order reference and contact your developer.
+diff --git a/orders/admin.py b/orders/admin.py
+index f150d99..af03e9c 100644
+--- a/orders/admin.py
++++ b/orders/admin.py
+@@ -1,4 +1,9 @@
+-from django.contrib import admin
++from django.contrib import admin, messages
++from django.core.exceptions import PermissionDenied
++from django.shortcuts import get_object_or_404, redirect
++from django.urls import path, reverse
++from django.utils.decorators import method_decorator
++from django.views.decorators.http import require_POST
+ from django.utils.html import format_html
+ from .models import Order, OrderItem
+ 
+@@ -32,6 +37,7 @@ class OrderAdmin(admin.ModelAdmin):
+     search_fields = ('reference_number', 'customer_name', 'customer_phone')
+     readonly_fields = ('reference_number', 'created_at', 'updated_at', 'total_amount', 'buyer_link')
+     inlines = [OrderItemInline]
++    change_form_template = 'admin/orders/order/change_form.html'
+     date_hierarchy = 'created_at'
+     list_per_page = 25
+ 
+@@ -57,7 +63,7 @@ class OrderAdmin(admin.ModelAdmin):
+         }),
+     )
+ 
+-    actions = ['mark_as_paid', 'mark_as_shipped', 'mark_as_completed', 'mark_as_refunded', 'cancel_orders']
++    actions = ['mark_as_shipped', 'mark_as_completed', 'mark_as_refunded', 'cancel_orders']
+ 
+     @admin.display(description='Buyer')
+     def buyer_link(self, obj):
+@@ -97,13 +103,6 @@ class OrderAdmin(admin.ModelAdmin):
+             color, obj.get_order_status_display()
+         )
+ 
+-    @admin.action(description='Mark selected orders as Paid')
+-    def mark_as_paid(self, request, queryset):
+-        updated = queryset.exclude(
+-            payment_status=Order.PAYMENT_STATUS_PAID
+-        ).update(payment_status=Order.PAYMENT_STATUS_PAID)
+-        self.message_user(request, f'{updated} order(s) marked as paid.')
+-
+     @admin.action(description='Mark selected orders as Shipped')
+     def mark_as_shipped(self, request, queryset):
+         updated = queryset.exclude(
+@@ -136,3 +135,47 @@ class OrderAdmin(admin.ModelAdmin):
+             order.save(update_fields=['order_status', 'updated_at'])
+             cancelled_count += 1
+         self.message_user(request, f'{cancelled_count} order(s) cancelled and stock restored.')
++
++    # --- Explicit per-order buttons (shown on the order page) -------------------------
++    def get_urls(self):
++        info = (self.model._meta.app_label, self.model._meta.model_name)
++        custom = [
++            path('<path:object_id>/mark-paid/', self.admin_site.admin_view(self.mark_paid_view),
++                 name='%s_%s_mark_paid' % info),
++            path('<path:object_id>/mark-shipped/', self.admin_site.admin_view(self.mark_shipped_view),
++                 name='%s_%s_mark_shipped' % info),
++        ]
++        return custom + super().get_urls()
++
++    def _order_for_change(self, request, object_id):
++        order = get_object_or_404(Order, pk=object_id)
++        if not self.has_change_permission(request, order):
++            raise PermissionDenied
++        return order
++
++    def _back_to_order(self, order):
++        return redirect(reverse('admin:orders_order_change', args=[order.pk]))
++
++    @method_decorator(require_POST)
++    def mark_paid_view(self, request, object_id):
++        order = self._order_for_change(request, object_id)
++        if order.payment_status == Order.PAYMENT_STATUS_PAID:
++            messages.info(request, f'{order.reference_number} is already marked as paid.')
++        else:
++            order.payment_status = Order.PAYMENT_STATUS_PAID
++            order.save(update_fields=['payment_status', 'updated_at'])
++            messages.success(request, f'{order.reference_number} marked as paid.')
++        return self._back_to_order(order)
++
++    @method_decorator(require_POST)
++    def mark_shipped_view(self, request, object_id):
++        order = self._order_for_change(request, object_id)
++        if order.order_status == Order.ORDER_STATUS_CANCELLED:
++            messages.error(request, f'{order.reference_number} is cancelled and cannot be shipped.')
++        elif order.order_status == Order.ORDER_STATUS_SHIPPED:
++            messages.info(request, f'{order.reference_number} is already marked as shipped.')
++        else:
++            order.order_status = Order.ORDER_STATUS_SHIPPED
++            order.save(update_fields=['order_status', 'updated_at'])
++            messages.success(request, f'{order.reference_number} marked as shipped. Add the courier and tracking number below if you have them.')
++        return self._back_to_order(order)
+diff --git a/orders/emails.py b/orders/emails.py
+new file mode 100644
+index 0000000..1a35e90
+--- /dev/null
++++ b/orders/emails.py
+@@ -0,0 +1,69 @@
++"""Customer-facing order emails (plain text; failures never break checkout)."""
++import logging
++
++from django.conf import settings
++from django.core.mail import send_mail
++
++from .models import Order
++
++logger = logging.getLogger(__name__)
++
++
++def _payment_instructions(order):
++    d = settings.PAYMENT_DETAILS
++    ref = order.reference_number
++    if order.payment_method == Order.PAYMENT_METHOD_GCASH:
++        return (
++            f"Send ₱{order.total_amount} via GCash to {d['gcash_number']} ({d['gcash_account_name']}).\n"
++            f"Include your order reference ({ref}) in the message, then submit your GCash "
++            f"reference number on the order confirmation page."
++        )
++    if order.payment_method == Order.PAYMENT_METHOD_BANK_TRANSFER:
++        return (
++            f"Transfer ₱{order.total_amount} to {d['bank_name']}, account {d['bank_account_number']} "
++            f"({d['bank_account_name']}).\nInclude your order reference ({ref}) and submit your "
++            f"transfer reference number on the order confirmation page."
++        )
++    return f"Please prepare ₱{order.total_amount} in cash for when your order is delivered or handed over."
++
++
++def build_order_confirmation(order, status_url=''):
++    lines = [
++        f"Hi {order.customer_name},",
++        "",
++        "Thanks for your order at Good Daze! Here are the details.",
++        "",
++        f"Order reference: {order.reference_number}",
++        "",
++        "Items:",
++    ]
++    for item in order.items.all():
++        variant = f"{item.size_snapshot}" + (f" / {item.color_snapshot}" if item.color_snapshot else "")
++        lines.append(f"  - {item.product_name_snapshot} ({variant}) x{item.quantity}  ₱{item.line_total}")
++    lines += [
++        "",
++        f"Shipping: ₱{order.shipping_fee} ({order.get_fulfillment_method_display()})",
++        f"Total: ₱{order.total_amount}",
++        "",
++        "Payment:",
++        _payment_instructions(order),
++        "",
++    ]
++    if status_url:
++        lines += [f"Check your order status anytime (you'll need your reference and phone number): {status_url}", ""]
++    lines += ["— Good Daze"]
++    return f"Your Good Daze order {order.reference_number}", "\n".join(lines)
++
++
++def send_order_confirmation(order_id, status_url=''):
++    """Send the confirmation email if the customer gave an address. Never raises."""
++    try:
++        order = Order.objects.prefetch_related('items').get(pk=order_id)
++        if not order.customer_email:
++            return False
++        subject, body = build_order_confirmation(order, status_url)
++        send_mail(subject, body, settings.DEFAULT_FROM_EMAIL, [order.customer_email], fail_silently=False)
++        return True
++    except Exception:  # noqa: BLE001 - an email problem must never lose or block an order
++        logger.exception("Could not send order confirmation email for order %s", order_id)
++        return False
+diff --git a/orders/forms.py b/orders/forms.py
+index 1821c2a..626392f 100644
+--- a/orders/forms.py
++++ b/orders/forms.py
+@@ -125,6 +125,7 @@ class CheckoutForm(forms.Form):
+             'rows': 3,
+         }),
+     )
++    checkout_token = forms.CharField(required=False, max_length=64, widget=forms.HiddenInput)
+     fulfillment_method = forms.ChoiceField(
+         choices=Order.FULFILLMENT_CHOICES,
+         required=True,
+diff --git a/orders/migrations/0004_order_checkout_token.py b/orders/migrations/0004_order_checkout_token.py
+new file mode 100644
+index 0000000..3ee892b
+--- /dev/null
++++ b/orders/migrations/0004_order_checkout_token.py
+@@ -0,0 +1,18 @@
++# Generated by Django 5.2.18 on 2026-10-25 05:11
++
++from django.db import migrations, models
++
++
++class Migration(migrations.Migration):
++
++    dependencies = [
++        ('orders', '0003_order_courier_meetup_payment_ref'),
++    ]
++
++    operations = [
++        migrations.AddField(
++            model_name='order',
++            name='checkout_token',
++            field=models.CharField(blank=True, editable=False, max_length=64, null=True, unique=True),
++        ),
++    ]
+diff --git a/orders/models.py b/orders/models.py
+index 0c24aca..6d91680 100644
+--- a/orders/models.py
++++ b/orders/models.py
+@@ -141,6 +141,8 @@ class Order(models.Model):
+ 
+     # Fulfillment extras and administration
+     tracking_number = models.CharField(max_length=100, blank=True, default='')
++    # One-time token from the checkout form; makes double-submits/back-button resubmits idempotent.
++    checkout_token = models.CharField(max_length=64, unique=True, null=True, blank=True, editable=False)
+     admin_notes = models.TextField(blank=True, default='')
+     created_at = models.DateTimeField(auto_now_add=True)
+     updated_at = models.DateTimeField(auto_now=True)
+diff --git a/orders/services.py b/orders/services.py
+index 4020c20..b923c2b 100644
+--- a/orders/services.py
++++ b/orders/services.py
+@@ -1,9 +1,11 @@
+ from decimal import Decimal
+ from django.conf import settings
+-from django.db import transaction
++from django.db import IntegrityError, transaction
++from django.urls import reverse
+ from catalog.models import ProductVariant
+ from .models import Order, OrderItem
+ from .forms import CheckoutForm
++from .emails import send_order_confirmation
+ 
+ try:
+     from cart.cart import Cart
+@@ -96,6 +98,26 @@ def process_checkout(request, form_data=None):
+     if not variant_quantities:
+         raise ValueError("Cannot process checkout: no items to purchase.")
+ 
++    checkout_token = (form_data.get('checkout_token') or '').strip() or None
++    status_url = request.build_absolute_uri(reverse('orders:order_status_lookup'))
++
++    try:
++        return _create_order_atomically(
++            request, cart, form_data, variant_quantities, checkout_token, status_url,
++            fulfillment_method, shipping_fee, payment_method, initial_payment_status,
++        )
++    except IntegrityError:
++        # A concurrent submit with the same token won the race: hand back its order.
++        existing = Order.objects.filter(checkout_token=checkout_token).first() if checkout_token else None
++        if existing:
++            return existing
++        raise
++
++
++def _create_order_atomically(
++    request, cart, form_data, variant_quantities, checkout_token, status_url,
++    fulfillment_method, shipping_fee, payment_method, initial_payment_status,
++):
+     with transaction.atomic():
+         # Lock variants with select_for_update() to prevent race conditions
+         variant_ids = list(variant_quantities.keys())
+@@ -106,6 +128,13 @@ def process_checkout(request, form_data=None):
+         )
+         variant_map = {v.id: v for v in locked_variants}
+ 
++        # Idempotency: this form was already submitted (double click / resubmit).
++        # Checked after taking the locks so a concurrent twin has finished by now.
++        if checkout_token:
++            existing = Order.objects.filter(checkout_token=checkout_token).first()
++            if existing:
++                return existing
++
+         # Validate stock for all items before modifying anything
+         for vid, qty in variant_quantities.items():
+             if vid not in variant_map:
+@@ -144,6 +173,7 @@ def process_checkout(request, form_data=None):
+             order_status=Order.ORDER_STATUS_PENDING,
+             payment_method=payment_method,
+             payment_status=initial_payment_status,
++            checkout_token=checkout_token,
+         )
+ 
+         # Create OrderItems with price snapshots using variant.price property
+@@ -181,4 +211,8 @@ def process_checkout(request, form_data=None):
+             del request.session['cart']
+             request.session.modified = True
+ 
++        # Email after the transaction commits (no email for an order that rolled back)
++        order_id = order.pk
++        transaction.on_commit(lambda: send_order_confirmation(order_id, status_url))
++
+         return order
+diff --git a/orders/templates/admin/orders/order/change_form.html b/orders/templates/admin/orders/order/change_form.html
+new file mode 100644
+index 0000000..accffd8
+--- /dev/null
++++ b/orders/templates/admin/orders/order/change_form.html
+@@ -0,0 +1,28 @@
++{% extends "admin/change_form.html" %}
++{% comment %}
++  Explicit "Mark as Paid" / "Mark as Shipped" buttons. Each is its own POST form (with CSRF),
++  so nothing changes from a stray click on a list page. Payment should only be marked paid
++  after checking the real GCash / bank transaction history, never from a screenshot alone.
++{% endcomment %}
++{% block object-tools-items %}
++  {% if change and original and perms.orders.change_order %}
++    {% if original.payment_status != "paid" %}
++    <li>
++      <form method="post" action="{% url 'admin:orders_order_mark_paid' original.pk %}" style="display:inline"
++            onsubmit="return confirm('Confirm you have checked the actual GCash/bank/COD payment for this order.');">
++        {% csrf_token %}
++        <button type="submit" class="button" style="background:#10b981;color:#fff;border:0;cursor:pointer;">Mark as Paid</button>
++      </form>
++    </li>
++    {% endif %}
++    {% if original.order_status != "shipped" and original.order_status != "cancelled" %}
++    <li>
++      <form method="post" action="{% url 'admin:orders_order_mark_shipped' original.pk %}" style="display:inline">
++        {% csrf_token %}
++        <button type="submit" class="button" style="background:#06b6d4;color:#fff;border:0;cursor:pointer;">Mark as Shipped</button>
++      </form>
++    </li>
++    {% endif %}
++  {% endif %}
++  {{ block.super }}
++{% endblock %}
+diff --git a/orders/templates/orders/checkout.html b/orders/templates/orders/checkout.html
+index 972b299..081a890 100644
+--- a/orders/templates/orders/checkout.html
++++ b/orders/templates/orders/checkout.html
+@@ -12,6 +12,7 @@
+     <div class="checkout-form">
+       <form method="post" id="checkoutForm">
+         {% csrf_token %}
++        {{ form.checkout_token }}
+ 
+         <!-- Customer Information -->
+         <div class="form-section">
+diff --git a/orders/tests.py b/orders/tests.py
+index 483970f..ec1a765 100644
+--- a/orders/tests.py
++++ b/orders/tests.py
+@@ -325,3 +325,178 @@ class PaymentDetailsFromSettingsTests(TestCase):
+         order.save()
+         resp = self.client.get(reverse('orders:order_confirmation', args=[order.reference_number]))
+         self.assertContains(resp, '0999 000 1111')
++
++
++# ======================================================================================
++# Added: idempotent checkout, confirmation email, admin buttons, staff group, deploy check
++# ======================================================================================
++from django.core import mail
++from django.core.checks import run_checks
++from django.contrib.auth.models import Group, Permission
++
++CHECKOUT_POST = {
++    'customer_name': 'Juan Dela Cruz', 'customer_phone': '09171234567', 'customer_email': 'juan@example.com',
++    'street_address': '123 Rizal St', 'barangay': 'Brgy 1', 'city': 'Manila', 'province': 'Metro Manila',
++    'zip_code': '1000', 'fulfillment_method': 'courier', 'payment_method': 'gcash',
++}
++
++
++class _ShopMixin:
++    def make_shop(self, stock=5):
++        cat = Category.objects.create(name='Tees', slug='tees')
++        prod = Product.objects.create(category=cat, name='Classic Tee', slug='classic-tee',
++                                      base_price=Decimal('499.00'), is_published=True)
++        self.variant = ProductVariant.objects.create(product=prod, sku='CT-M', size='M', color='Black',
++                                                     stock_quantity=stock, is_active=True)
++
++    def add_to_cart(self, qty=2):
++        self.client.post(reverse('cart:cart_add', args=[self.variant.id]), {'quantity': qty})
++
++
++class IdempotentCheckoutTests(_ShopMixin, TestCase):
++    def setUp(self):
++        self.make_shop(stock=5)
++
++    def test_checkout_page_includes_a_token(self):
++        self.add_to_cart()
++        resp = self.client.get(reverse('orders:checkout'))
++        self.assertContains(resp, 'name="checkout_token"')
++
++    def test_resubmitting_same_form_does_not_create_second_order(self):
++        self.add_to_cart(2)
++        token = 'a' * 32
++        first = self.client.post(reverse('orders:checkout'), {**CHECKOUT_POST, 'checkout_token': token})
++        self.assertEqual(first.status_code, 302)
++        # Browser back button / double tap: same form, same token
++        second = self.client.post(reverse('orders:checkout'), {**CHECKOUT_POST, 'checkout_token': token})
++        self.assertEqual(second.status_code, 302)
++        self.assertEqual(first['Location'], second['Location'])
++        self.assertEqual(Order.objects.count(), 1)
++        self.variant.refresh_from_db()
++        self.assertEqual(self.variant.stock_quantity, 3)  # deducted once, not twice
++
++    def test_service_returns_existing_order_for_known_token(self):
++        self.add_to_cart(1)
++        token = 'b' * 32
++        self.client.post(reverse('orders:checkout'), {**CHECKOUT_POST, 'checkout_token': token})
++        # Simulate a racing twin that still holds the old cart snapshot
++        self.add_to_cart(1)
++        request = RequestFactory().post('/')
++        request.session = self.client.session
++        request.user = AnonymousUser()
++        form = CheckoutForm({**CHECKOUT_POST, 'checkout_token': token})
++        self.assertTrue(form.is_valid())
++        order = process_checkout(request, form_data=form.cleaned_data)
++        self.assertEqual(Order.objects.count(), 1)
++        self.assertEqual(order.checkout_token, token)
++
++
++class OrderConfirmationEmailTests(_ShopMixin, TestCase):
++    def setUp(self):
++        self.make_shop()
++
++    def _checkout(self, **overrides):
++        self.add_to_cart(1)
++        with self.captureOnCommitCallbacks(execute=True):
++            return self.client.post(reverse('orders:checkout'), {**CHECKOUT_POST, **overrides})
++
++    def test_email_sent_with_reference_total_and_payment_instructions(self):
++        self._checkout()
++        self.assertEqual(len(mail.outbox), 1)
++        order = Order.objects.get()
++        msg = mail.outbox[0]
++        self.assertEqual(msg.to, ['juan@example.com'])
++        self.assertIn(order.reference_number, msg.subject)
++        self.assertIn(str(order.total_amount), msg.body)
++        self.assertIn('GCash', msg.body)
++
++    def test_no_email_when_customer_gave_none(self):
++        self._checkout(customer_email='')
++        self.assertEqual(len(mail.outbox), 0)
++        self.assertEqual(Order.objects.count(), 1)
++
++    def test_email_failure_never_blocks_the_order(self):
++        from unittest import mock
++        with mock.patch('orders.emails.send_mail', side_effect=OSError('smtp down')):
++            resp = self._checkout()
++        self.assertEqual(resp.status_code, 302)
++        self.assertEqual(Order.objects.count(), 1)
++
++
++class AdminOrderButtonTests(_ShopMixin, TestCase):
++    def setUp(self):
++        self.order = Order.objects.create(customer_name='A', customer_phone='09171234567', total_amount=100,
++                                          payment_method='gcash', payment_status='awaiting_verification')
++        self.staff = User.objects.create_user('owner', 'o@example.com', 'pw12345!', is_staff=True)
++        self.staff.groups.add(Group.objects.get(name='Store Staff'))
++        self.paid_url = reverse('admin:orders_order_mark_paid', args=[self.order.pk])
++        self.ship_url = reverse('admin:orders_order_mark_shipped', args=[self.order.pk])
++
++    def test_mark_paid_requires_post(self):
++        self.client.force_login(self.staff)
++        self.assertEqual(self.client.get(self.paid_url).status_code, 405)
++        self.order.refresh_from_db()
++        self.assertEqual(self.order.payment_status, 'awaiting_verification')
++
++    def test_mark_paid_and_shipped_buttons_work(self):
++        self.client.force_login(self.staff)
++        self.client.post(self.paid_url)
++        self.client.post(self.ship_url)
++        self.order.refresh_from_db()
++        self.assertEqual(self.order.payment_status, 'paid')
++        self.assertEqual(self.order.order_status, 'shipped')
++
++    def test_cancelled_order_cannot_be_shipped(self):
++        self.order.order_status = 'cancelled'
++        self.order.save()
++        self.client.force_login(self.staff)
++        self.client.post(self.ship_url)
++        self.order.refresh_from_db()
++        self.assertEqual(self.order.order_status, 'cancelled')
++
++    def test_staff_without_change_permission_is_refused(self):
++        weak = User.objects.create_user('weak', 'w@example.com', 'pw12345!', is_staff=True)
++        self.client.force_login(weak)
++        self.assertIn(self.client.post(self.paid_url).status_code, (302, 403))
++        self.order.refresh_from_db()
++        self.assertEqual(self.order.payment_status, 'awaiting_verification')
++
++    def test_order_page_shows_buttons(self):
++        self.client.force_login(self.staff)
++        resp = self.client.get(reverse('admin:orders_order_change', args=[self.order.pk]))
++        self.assertContains(resp, 'Mark as Paid')
++        self.assertContains(resp, 'Mark as Shipped')
++
++
++class StoreStaffGroupTests(TestCase):
++    def setUp(self):
++        self.group = Group.objects.get(name='Store Staff')
++        self.codes = set(self.group.permissions.values_list('content_type__app_label', 'codename'))
++
++    def test_staff_can_manage_catalog(self):
++        for code in ('add_product', 'change_productvariant', 'delete_productimage', 'change_category'):
++            self.assertIn(('catalog', code), self.codes)
++
++    def test_staff_can_view_and_update_but_not_create_or_delete_orders(self):
++        self.assertIn(('orders', 'view_order'), self.codes)
++        self.assertIn(('orders', 'change_order'), self.codes)
++        self.assertNotIn(('orders', 'delete_order'), self.codes)
++        self.assertNotIn(('orders', 'add_order'), self.codes)
++
++    def test_staff_has_no_user_or_permission_management(self):
++        self.assertFalse([c for app, c in self.codes if app in ('auth', 'accounts', 'admin', 'sessions')])
++
++
++class PlaceholderDeployCheckTests(TestCase):
++    def _ids(self):
++        return [m.id for m in run_checks(include_deployment_checks=True) if m.id == 'gooddaze.W001']
++
++    def test_warns_while_placeholders_are_configured(self):
++        self.assertTrue(self._ids())
++
++    def test_clean_once_real_values_are_set(self):
++        from django.test import override_settings
++        real = {'gcash_number': '0999 888 7777', 'gcash_account_name': 'X', 'bank_name': 'Y',
++                'bank_account_number': '0001-0002', 'bank_account_name': 'Z'}
++        with override_settings(PAYMENT_DETAILS=real, CONTACT_EMAIL='hello@gooddaze.ph', CONTACT_PHONE='+63 999 888 7777'):
++            self.assertFalse(self._ids())
+diff --git a/orders/views.py b/orders/views.py
+index a014c08..25fe193 100644
+--- a/orders/views.py
++++ b/orders/views.py
+@@ -1,3 +1,5 @@
++import uuid
++
+ from django.conf import settings
+ from django.contrib import messages
+ from django.core.cache import cache
+@@ -34,6 +36,14 @@ def checkout(request):
+     - POST: Process checkout, deduct stock atomically, redirect to confirmation
+     - Catches stock/validation ValueError and displays error message
+     """
++    # Resubmitted form (back button / double tap) whose order already exists: show that order.
++    if request.method == 'POST':
++        submitted_token = (request.POST.get('checkout_token') or '').strip()
++        if submitted_token:
++            existing = Order.objects.filter(checkout_token=submitted_token).first()
++            if existing:
++                return redirect('orders:order_confirmation', reference_number=existing.reference_number)
++
+     cart = Cart(request)
+     if len(cart) == 0:
+         messages.warning(request, "Your cart is empty. Please add items before checking out.")
+@@ -57,6 +67,7 @@ def checkout(request):
+                 initial = request.user.profile.as_checkout_initial()
+             except Exception:
+                 pass
++        initial['checkout_token'] = uuid.uuid4().hex
+         form = CheckoutForm(initial=initial)
+ 
+     context = {
+diff --git a/scripts/backup_db.sh b/scripts/backup_db.sh
+new file mode 100755
+index 0000000..0c3a203
+--- /dev/null
++++ b/scripts/backup_db.sh
+@@ -0,0 +1,18 @@
++#!/usr/bin/env bash
++# Off-host backup helper (TechDesign: "Off-Host Backup Routine").
++# Usage:  DATABASE_URL=postgres://... ./scripts/backup_db.sh
++# Writes backups/gooddaze_YYYYmmdd_HHMMSS.sql (Postgres) or .sqlite3 (SQLite dev DB).
++# Copy the resulting file OFF the hosting provider (your laptop, Google Drive, etc.).
++set -euo pipefail
++mkdir -p backups
++stamp=$(date +%Y%m%d_%H%M%S)
++
++if [[ -n "${DATABASE_URL:-}" && "$DATABASE_URL" == postgres* ]]; then
++  out="backups/gooddaze_${stamp}.sql"
++  pg_dump --no-owner --no-privileges "$DATABASE_URL" > "$out"
++else
++  out="backups/gooddaze_${stamp}.sqlite3"
++  cp db.sqlite3 "$out"
++fi
++echo "Backup written to $out ($(du -h "$out" | cut -f1))"
++echo "Restore test: load it into a scratch database and open /admin/ before you rely on it."
+diff --git a/static/css/style.css b/static/css/style.css
+index 391404e..6ba2c19 100644
+--- a/static/css/style.css
++++ b/static/css/style.css
+@@ -1800,3 +1800,14 @@ input, select, textarea, button {
+ 
+ .qty-add__input:focus { outline: none; border-color: var(--color-accent); }
+ 
++
++/* Sign Out button in the nav (a POST form, since logout must not be a GET link) */
++.site-nav__logout { display: inline; margin: 0; }
++.site-nav__logout-btn {
++  background: none;
++  border: 0;
++  cursor: pointer;
++  font: inherit;
++  color: inherit;
++  padding: 0;
++}
+diff --git a/storefront/apps.py b/storefront/apps.py
+index eb52d6d..f721a5f 100644
+--- a/storefront/apps.py
++++ b/storefront/apps.py
+@@ -4,3 +4,6 @@ from django.apps import AppConfig
+ class StorefrontConfig(AppConfig):
+     default_auto_field = 'django.db.models.BigAutoField'
+     name = 'storefront'
++
++    def ready(self):
++        from . import checks  # noqa: F401 – registers the deploy check
+diff --git a/storefront/checks.py b/storefront/checks.py
+new file mode 100644
+index 0000000..18ee2e7
+--- /dev/null
++++ b/storefront/checks.py
+@@ -0,0 +1,22 @@
++from django.conf import settings
++from django.core.checks import Tags, Warning, register
++
++
++@register(Tags.security, deploy=True)
++def placeholder_store_details(app_configs, **kwargs):
++    """`manage.py check --deploy` warns if dummy payment/contact details are still configured."""
++    placeholders = settings.STORE_PLACEHOLDER_VALUES
++    configured = {
++        'GCASH_NUMBER': settings.PAYMENT_DETAILS.get('gcash_number'),
++        'BANK_ACCOUNT_NUMBER': settings.PAYMENT_DETAILS.get('bank_account_number'),
++        'CONTACT_EMAIL': settings.CONTACT_EMAIL,
++        'CONTACT_PHONE': settings.CONTACT_PHONE,
++    }
++    return [
++        Warning(
++            f'{name} is still the placeholder value "{value}".',
++            hint=f'Set the {name} environment variable to the real value before taking orders.',
++            id='gooddaze.W001',
++        )
++        for name, value in configured.items() if value in placeholders
++    ]
+diff --git a/storefront/templates/storefront/contact.html b/storefront/templates/storefront/contact.html
+index d03a594..8cd7f63 100644
+--- a/storefront/templates/storefront/contact.html
++++ b/storefront/templates/storefront/contact.html
+@@ -28,7 +28,7 @@
+     <div class="contact-item">
+       <h3 class="contact-item__label">Email</h3>
+       <p class="contact-item__value">
+-        <a href="mailto:gooddaze@email.com">gooddaze@email.com</a>
++        <a href="mailto:{{ contact_email }}">{{ contact_email }}</a>
+       </p>
+       <span class="contact-item__hint">For formal inquiries and order concerns.</span>
+     </div>
+@@ -36,7 +36,7 @@
+     <div class="contact-item">
+       <h3 class="contact-item__label">Phone / Viber</h3>
+       <p class="contact-item__value">
+-        <a href="tel:+639171234567">+63 917 123 4567</a>
++        <a href="tel:{{ contact_phone_link }}">{{ contact_phone }}</a>
+       </p>
+       <span class="contact-item__hint">Available for call or Viber messaging.</span>
+     </div>
+diff --git a/storefront/tests.py b/storefront/tests.py
+index 32ec37e..fcc0e6a 100644
+--- a/storefront/tests.py
++++ b/storefront/tests.py
+@@ -111,3 +111,15 @@ class StorefrontViewsTest(TestCase):
+         self.assertContains(response, 'Phone / Viber')
+         self.assertContains(response, '10:00 AM – 7:00 PM')
+         self.assertContains(response, '24 hours')
++
++
++# --- Contact details come from settings ---
++from django.test import TestCase as _TC, override_settings as _os
++
++
++class ContactPageSettingsTests(_TC):
++    @_os(CONTACT_EMAIL='hello@gooddaze.ph', CONTACT_PHONE='+63 999 111 2222')
++    def test_contact_page_uses_configured_details(self):
++        resp = self.client.get('/contact/')
++        self.assertContains(resp, 'hello@gooddaze.ph')
++        self.assertContains(resp, 'tel:+639991112222')
+diff --git a/storefront/views.py b/storefront/views.py
+index dc9129b..7674471 100644
+--- a/storefront/views.py
++++ b/storefront/views.py
+@@ -1,3 +1,6 @@
++import re
++
++from django.conf import settings
+ from django.shortcuts import render
+ from catalog.models import Category, Product
+ 
+@@ -41,7 +44,11 @@ def about(request):
+ 
+ def contact(request):
+     """Renders the Contact Us page with channels and business hours."""
+-    return render(request, 'storefront/contact.html')
++    return render(request, 'storefront/contact.html', {
++        'contact_email': settings.CONTACT_EMAIL,
++        'contact_phone': settings.CONTACT_PHONE,
++        'contact_phone_link': re.sub(r'[^\d+]', '', settings.CONTACT_PHONE),
++    })
+ 
+ 
+ def privacy_policy(request):
+diff --git a/templates/base.html b/templates/base.html
+index adb1f93..0ad82c8 100644
+--- a/templates/base.html
++++ b/templates/base.html
+@@ -47,6 +47,10 @@
+                         {# Registered buyer #}
+                         <a href="{% url 'accounts:dashboard' %}" class="site-nav__link">My Account</a>
+                     {% endif %}
++                    <form method="post" action="{% url 'accounts:logout' %}" class="site-nav__logout">
++                        {% csrf_token %}
++                        <button type="submit" class="site-nav__link site-nav__logout-btn">Sign Out</button>
++                    </form>
+                 {% else %}
+                     {# Guest #}
+                     <a href="{% url 'accounts:login' %}" class="site-nav__link">Sign In</a>

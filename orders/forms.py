@@ -125,6 +125,7 @@ class CheckoutForm(forms.Form):
             'rows': 3,
         }),
     )
+    checkout_token = forms.CharField(required=False, max_length=64, widget=forms.HiddenInput)
     fulfillment_method = forms.ChoiceField(
         choices=Order.FULFILLMENT_CHOICES,
         required=True,

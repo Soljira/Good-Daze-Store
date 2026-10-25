@@ -47,6 +47,10 @@
                         {# Registered buyer #}
                         <a href="{% url 'accounts:dashboard' %}" class="site-nav__link">My Account</a>
                     {% endif %}
+                    <form method="post" action="{% url 'accounts:logout' %}" class="site-nav__logout">
+                        {% csrf_token %}
+                        <button type="submit" class="site-nav__link site-nav__logout-btn">Sign Out</button>
+                    </form>
                 {% else %}
                     {# Guest #}
                     <a href="{% url 'accounts:login' %}" class="site-nav__link">Sign In</a>

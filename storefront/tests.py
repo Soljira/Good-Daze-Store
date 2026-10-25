@@ -111,3 +111,15 @@ class StorefrontViewsTest(TestCase):
         self.assertContains(response, 'Phone / Viber')
         self.assertContains(response, '10:00 AM – 7:00 PM')
         self.assertContains(response, '24 hours')
+
+
+# --- Contact details come from settings ---
+from django.test import TestCase as _TC, override_settings as _os
+
+
+class ContactPageSettingsTests(_TC):
+    @_os(CONTACT_EMAIL='hello@gooddaze.ph', CONTACT_PHONE='+63 999 111 2222')
+    def test_contact_page_uses_configured_details(self):
+        resp = self.client.get('/contact/')
+        self.assertContains(resp, 'hello@gooddaze.ph')
+        self.assertContains(resp, 'tel:+639991112222')

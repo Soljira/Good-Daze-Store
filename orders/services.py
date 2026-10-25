@@ -1,8 +1,11 @@
 from decimal import Decimal
-from django.db import transaction
+from django.conf import settings
+from django.db import IntegrityError, transaction
+from django.urls import reverse
 from catalog.models import ProductVariant
 from .models import Order, OrderItem
 from .forms import CheckoutForm
+from .emails import send_order_confirmation
 
 try:
     from cart.cart import Cart
@@ -42,10 +45,6 @@ except ImportError:
                 self.session.modified = True
 
 
-SHIPPING_FEE_COURIER = Decimal('150.00')
-SHIPPING_FEE_MEETUP = Decimal('0.00')
-
-
 def process_checkout(request, form_data=None):
     """
     Execute atomic checkout:
@@ -70,14 +69,12 @@ def process_checkout(request, form_data=None):
             raise ValueError(f"Invalid checkout form: {error_details}")
         form_data = form.cleaned_data
 
-    # Shipping fee calculation (₱150 for courier, ₱0 for meetup)
+    # Shipping fee calculation (rates come from settings)
     fulfillment_method = form_data.get('fulfillment_method', Order.FULFILLMENT_COURIER)
-    if fulfillment_method == Order.FULFILLMENT_COURIER:
-        shipping_fee = SHIPPING_FEE_COURIER
-    elif fulfillment_method == Order.FULFILLMENT_MEETUP:
-        shipping_fee = SHIPPING_FEE_MEETUP
+    if fulfillment_method == Order.FULFILLMENT_MEETUP:
+        shipping_fee = settings.SHIPPING_FEE_MEETUP
     else:
-        shipping_fee = SHIPPING_FEE_COURIER
+        shipping_fee = settings.SHIPPING_FEE_COURIER
 
     # Initial payment status based on payment method
     payment_method = form_data.get('payment_method')
@@ -101,6 +98,26 @@ def process_checkout(request, form_data=None):
     if not variant_quantities:
         raise ValueError("Cannot process checkout: no items to purchase.")
 
+    checkout_token = (form_data.get('checkout_token') or '').strip() or None
+    status_url = request.build_absolute_uri(reverse('orders:order_status_lookup'))
+
+    try:
+        return _create_order_atomically(
+            request, cart, form_data, variant_quantities, checkout_token, status_url,
+            fulfillment_method, shipping_fee, payment_method, initial_payment_status,
+        )
+    except IntegrityError:
+        # A concurrent submit with the same token won the race: hand back its order.
+        existing = Order.objects.filter(checkout_token=checkout_token).first() if checkout_token else None
+        if existing:
+            return existing
+        raise
+
+
+def _create_order_atomically(
+    request, cart, form_data, variant_quantities, checkout_token, status_url,
+    fulfillment_method, shipping_fee, payment_method, initial_payment_status,
+):
     with transaction.atomic():
         # Lock variants with select_for_update() to prevent race conditions
         variant_ids = list(variant_quantities.keys())
@@ -110,6 +127,13 @@ def process_checkout(request, form_data=None):
             .filter(id__in=variant_ids)
         )
         variant_map = {v.id: v for v in locked_variants}
+
+        # Idempotency: this form was already submitted (double click / resubmit).
+        # Checked after taking the locks so a concurrent twin has finished by now.
+        if checkout_token:
+            existing = Order.objects.filter(checkout_token=checkout_token).first()
+            if existing:
+                return existing
 
         # Validate stock for all items before modifying anything
         for vid, qty in variant_quantities.items():
@@ -149,6 +173,7 @@ def process_checkout(request, form_data=None):
             order_status=Order.ORDER_STATUS_PENDING,
             payment_method=payment_method,
             payment_status=initial_payment_status,
+            checkout_token=checkout_token,
         )
 
         # Create OrderItems with price snapshots using variant.price property
@@ -185,5 +210,9 @@ def process_checkout(request, form_data=None):
         if 'cart' in request.session:
             del request.session['cart']
             request.session.modified = True
+
+        # Email after the transaction commits (no email for an order that rolled back)
+        order_id = order.pk
+        transaction.on_commit(lambda: send_order_confirmation(order_id, status_url))
 
         return order
