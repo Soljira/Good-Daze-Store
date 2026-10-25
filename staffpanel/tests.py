@@ -1,28 +1,40 @@
+import shutil
+import tempfile
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
+from pathlib import Path
 from unittest import mock
 
-import cloudinary
+from PIL import Image
+
 from django.contrib.auth.models import Group, Permission, User
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from catalog.models import Category, Product, ProductImage, ProductVariant
 from orders.models import Order
 from orders.services import process_checkout
 
-PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
+def make_image(fmt='PNG', size=(60, 40), mode='RGB', color=(200, 30, 30), **save_kwargs):
+    buf = BytesIO()
+    Image.new(mode, size, color).save(buf, fmt, **save_kwargs)
+    return buf.getvalue()
 
 
-def png(name='shirt.png', content=PNG):
-    return SimpleUploadedFile(name, content, content_type='image/png')
+def png(name='shirt.png', content=None):
+    return SimpleUploadedFile(name, content or make_image(), content_type='image/png')
 
 
 class PanelTestBase(TestCase):
     def setUp(self):
-        cloudinary.config(cloud_name='demo')
+        # Photos are written to a throw-away folder, never to the real media directory
+        self.media_root = tempfile.mkdtemp()
+        override = override_settings(MEDIA_ROOT=self.media_root)
+        override.enable()
+        self.addCleanup(override.disable)
+        self.addCleanup(shutil.rmtree, self.media_root, True)
         self.cat = Category.objects.create(name='Tees', slug='tees')
         self.product = Product.objects.create(
             category=self.cat, name='Logo Tee', slug='logo-tee', base_price=Decimal('599'), is_published=True)
@@ -283,66 +295,179 @@ class PhotoUploadTests(PanelTestBase):
         data.update(extra)
         return data
 
-    def fake_upload(self, *args, **kwargs):
-        # Shape of Cloudinary's real API response; the library turns it into a resource
-        return {'public_id': 'uploaded/tee-front', 'version': 1, 'format': 'png',
-                'type': 'upload', 'resource_type': 'image', 'width': 800, 'height': 800}
-
-    def test_valid_photo_is_uploaded_and_saved(self):
+    def upload(self, upload, **extra):
         self.client.force_login(self.staff)
-        with mock.patch('cloudinary.uploader.upload', side_effect=self.fake_upload) as upload:
-            self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(png()))
-        self.assertEqual(upload.call_count, 1)
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]),
+                                    self.image_data(upload, **extra))
+
+    def stored_files(self):
+        return [p for p in Path(self.media_root).rglob('*') if p.is_file()]
+
+    def test_valid_photo_is_saved_on_this_servers_disk(self):
+        self.upload(png('My Shirt (final).PNG'))
         image = self.product.images.get()
         self.assertEqual(image.alt_text, 'Front view')
-        self.assertEqual(image.image.public_id, 'uploaded/tee-front')
-        self.assertIn('uploaded/tee-front', image.image.url)
+        files = self.stored_files()
+        self.assertEqual(len(files), 1)
+        self.assertTrue(image.image.name.startswith('products/'))
+        self.assertTrue(image.image.name.endswith('.webp'))
+        self.assertNotIn('shirt', image.image.name.lower())  # the client's file name is never used
+        self.assertTrue(image.image.url.startswith('/media/products/'))
+        with Image.open(files[0]) as saved:
+            self.assertEqual(saved.format, 'WEBP')
 
-    def test_non_image_is_rejected_before_upload(self):
-        self.client.force_login(self.staff)
+    def test_large_photos_are_downscaled_keeping_proportions(self):
+        self.upload(png('big.png', make_image(size=(3200, 2000))))
+        with Image.open(self.stored_files()[0]) as saved:
+            self.assertEqual(max(saved.size), 1600)
+            self.assertEqual(saved.size, (1600, 1000))
+
+    def test_small_photos_are_not_enlarged(self):
+        self.upload(png('small.png', make_image(size=(300, 200))))
+        with Image.open(self.stored_files()[0]) as saved:
+            self.assertEqual(saved.size, (300, 200))
+
+    def test_phone_photo_rotation_is_applied(self):
+        exif = Image.Exif()
+        exif[0x0112] = 6  # "rotate 90 degrees": how portrait phone photos are stored
+        sideways = make_image('JPEG', size=(200, 100), exif=exif)
+        self.upload(SimpleUploadedFile('IMG_0001.jpg', sideways, content_type='image/jpeg'))
+        with Image.open(self.stored_files()[0]) as saved:
+            self.assertEqual(saved.size, (100, 200))
+
+    def test_transparent_png_keeps_its_transparency(self):
+        self.upload(png('logo.png', make_image(mode='RGBA', color=(0, 0, 0, 0))))
+        with Image.open(self.stored_files()[0]) as saved:
+            self.assertIn('A', saved.getbands())
+
+    def test_photo_is_served_with_long_cache_headers(self):
+        self.upload(png())
+        resp = self.client.get(self.product.images.get().image.url)
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Content-Type'], 'image/webp')
+        self.assertIn('immutable', resp['Cache-Control'])
+
+    def test_shop_page_shows_the_uploaded_photo(self):
+        self.upload(png())
+        self.client.logout()
+        page = self.client.get(reverse('catalog:product_detail', args=[self.product.slug]))
+        self.assertContains(page, '/media/products/')
+
+    def test_media_urls_cannot_escape_the_media_folder(self):
+        for url in ('/media/../config/settings.py', '/media/..%2Fconfig%2Fsettings.py', '/media/%2e%2e/manage.py'):
+            resp = self.client.get(url)
+            self.assertIn(resp.status_code, (400, 404), url)  # refused either way
+            self.assertNotIn(b'SECRET_KEY', resp.content, url)
+
+    def test_text_file_pretending_to_be_an_image_is_rejected(self):
         bad = SimpleUploadedFile('virus.png', b'MZ not an image at all', content_type='image/png')
-        with mock.patch('cloudinary.uploader.upload') as upload:
-            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(bad))
+        resp = self.upload(bad)
         self.assertContains(resp, 'not a valid image')
-        upload.assert_not_called()
+        self.assertEqual(self.stored_files(), [])
         self.assertEqual(self.product.images.count(), 0)
 
+    def test_truncated_image_is_rejected(self):
+        resp = self.upload(png('cut.png', make_image(size=(400, 400))[:60]))
+        self.assertContains(resp, 'not a valid image')
+        self.assertEqual(self.stored_files(), [])
+
     def test_wrong_extension_is_rejected(self):
-        self.client.force_login(self.staff)
-        bad = SimpleUploadedFile('notes.pdf', PNG, content_type='application/pdf')
-        with mock.patch('cloudinary.uploader.upload') as upload:
-            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(bad))
+        resp = self.upload(SimpleUploadedFile('notes.pdf', make_image(), content_type='application/pdf'))
         self.assertContains(resp, 'JPG, PNG, WebP or GIF')
-        upload.assert_not_called()
+        self.assertEqual(self.stored_files(), [])
 
-    def test_oversized_photo_is_rejected(self):
-        self.client.force_login(self.staff)
-        big = SimpleUploadedFile('big.png', PNG + b'\x00' * (5 * 1024 * 1024), content_type='image/png')
-        with mock.patch('cloudinary.uploader.upload') as upload:
-            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), self.image_data(big))
+    def test_oversized_file_is_rejected(self):
+        big = SimpleUploadedFile('big.png', make_image() + b'\x00' * (5 * 1024 * 1024), content_type='image/png')
+        resp = self.upload(big)
         self.assertContains(resp, 'under 5 MB')
-        upload.assert_not_called()
+        self.assertEqual(self.stored_files(), [])
 
-    def test_upload_failure_saves_nothing(self):
-        from cloudinary.exceptions import Error
-        self.client.force_login(self.staff)
-        with mock.patch('cloudinary.uploader.upload', side_effect=Error('boom')):
-            resp = self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]),
-                                    self.image_data(png(), name='Should Not Save'))
-        self.assertContains(resp, 'Photo upload failed')
+    def test_picture_with_huge_dimensions_is_rejected(self):
+        # Tiny file on disk, enormous when decoded: a classic way to exhaust a server's memory
+        bomb = png('bomb.png', make_image('PNG', size=(9000, 9000), mode='L', color=0))
+        resp = self.upload(bomb)
+        self.assertContains(resp, 'too large')
+        self.assertEqual(self.stored_files(), [])
+
+    def test_disk_write_failure_saves_nothing_and_explains(self):
+        with mock.patch('django.core.files.storage.FileSystemStorage._save', side_effect=OSError(28, 'No space left on device')):
+            resp = self.upload(png(), name='Should Not Save')
+        self.assertContains(resp, 'could not be saved on the server')
         self.product.refresh_from_db()
         self.assertEqual(self.product.name, 'Logo Tee')
 
+    def test_replacing_a_photo_removes_the_old_file(self):
+        self.upload(png())
+        old = self.product.images.get()
+        old_path = Path(old.image.path)
+        self.assertTrue(old_path.exists())
+        data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-INITIAL_FORMS': '1', 'images-0-id': old.pk,
+                                 'images-0-product': self.product.pk, 'images-0-alt_text': 'New', 'images-0-sort_order': '0',
+                                 'images-0-image': png('new.png', make_image(color=(0, 0, 200)))})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
+        self.assertFalse(old_path.exists())
+        self.assertEqual(len(self.stored_files()), 1)
+
+    def test_removing_a_photo_deletes_its_file(self):
+        self.upload(png())
+        image = self.product.images.get()
+        data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-INITIAL_FORMS': '1', 'images-0-id': image.pk,
+                                 'images-0-product': self.product.pk, 'images-0-alt_text': '', 'images-0-sort_order': '0',
+                                 'images-0-DELETE': 'on'})
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
+        self.assertEqual(self.product.images.count(), 0)
+        self.assertEqual(self.stored_files(), [])
+
+    def test_deleting_a_product_deletes_its_photo_files(self):
+        self.upload(png())
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse('staffpanel:product_delete', args=[self.product.pk]))
+        self.assertEqual(self.stored_files(), [])
+
+    def test_a_rolled_back_save_never_deletes_the_existing_file(self):
+        self.upload(png())
+        old = self.product.images.get()
+        old_path = Path(old.image.path)
+        data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-INITIAL_FORMS': '1', 'images-0-id': old.pk,
+                                 'images-0-product': self.product.pk, 'images-0-alt_text': 'x', 'images-0-sort_order': '0',
+                                 'images-0-image': png('new.png')})
+        data['variants-0-size'] = ''  # invalid: the whole form is refused
+        with self.captureOnCommitCallbacks(execute=True):
+            self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
+        self.assertTrue(old_path.exists())
+
     def test_existing_photo_can_be_removed_and_page_lists_it(self):
-        image = ProductImage.objects.create(product=self.product, image='sample/front', alt_text='Front')
+        image = ProductImage.objects.create(product=self.product, image='sample/front.webp', alt_text='Front')
         self.client.force_login(self.staff)
         page = self.client.get(reverse('staffpanel:product_edit', args=[self.product.pk]))
-        self.assertContains(page, 'sample/front')
+        self.assertContains(page, 'sample/front.webp')
         data = self.post_data(**{'images-TOTAL_FORMS': '1', 'images-INITIAL_FORMS': '1', 'images-0-id': image.pk,
                                  'images-0-product': self.product.pk, 'images-0-alt_text': 'Front',
                                  'images-0-sort_order': '0', 'images-0-DELETE': 'on'})
         self.client.post(reverse('staffpanel:product_edit', args=[self.product.pk]), data)
         self.assertEqual(self.product.images.count(), 0)
+
+
+class NoThirdPartyImageServiceTests(TestCase):
+    def test_cloudinary_is_gone(self):
+        from django.conf import settings
+        self.assertNotIn('cloudinary', settings.INSTALLED_APPS)
+        self.assertNotIn('cloudinary_storage', settings.INSTALLED_APPS)
+        self.assertEqual(settings.STORAGES['default']['BACKEND'], 'django.core.files.storage.FileSystemStorage')
+        with self.assertRaises(ImportError):
+            import cloudinary  # noqa: F401
+
+    def test_deploy_check_warns_when_photos_would_be_wiped_on_redeploy(self):
+        from django.conf import settings
+        from django.core.checks import run_checks
+        ids = lambda: [m.id for m in run_checks(include_deployment_checks=True)]  # noqa: E731
+        with override_settings(MEDIA_ROOT=settings.BASE_DIR / 'media'):
+            self.assertIn('gooddaze.W002', ids())
+        with override_settings(MEDIA_ROOT=Path(tempfile.gettempdir()) / 'volume' / 'media'):
+            self.assertNotIn('gooddaze.W002', ids())
 
 
 class CreateStoreOwnerCommandTests(TestCase):

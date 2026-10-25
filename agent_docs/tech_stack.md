@@ -11,7 +11,7 @@ Last verified: 2026-10
 | Database | PostgreSQL | Relational integrity for variants, inventory, order snapshots |
 | Frontend | Django Templates + HTML5/CSS3 + Vanilla JS | No separate build pipeline; HTMX optional for micro-interactions only |
 | Styling | Plain CSS with custom properties (CSS variables) | No Tailwind or Bootstrap required; mobile-first |
-| Media / Images | Cloudinary free tier | Persistent image hosting — host filesystems are ephemeral on free providers |
+| Media / Images | Local disk (`MEDIA_ROOT`) + Pillow | No third-party service. Uploads resized to WebP. Production needs a persistent volume (Railway Volumes) because the app folder is wiped on redeploy |
 | Config / Secrets | python-decouple + `.env` file | Never hardcode secrets; `.env` must be in `.gitignore` |
 | Hosting | Free tier: Render or Koyeb (pilot) | Acknowledged free-tier limitations — verify persistence/backup before live orders |
 | Database hosting | Free tier PostgreSQL (Render/Koyeb) | Render free DB expires after 30 days; verify current provider limits before use |
@@ -23,14 +23,13 @@ Last verified: 2026-10
 ```
 django
 psycopg2-binary        # PostgreSQL adapter
-cloudinary             # Cloudinary SDK
-django-cloudinary-storage  # Django storage backend for Cloudinary
+Pillow                 # image validation + resizing for product photos
 python-decouple        # .env-based config management
 ```
 
 Install with:
 ```bash
-pip install django psycopg2-binary cloudinary django-cloudinary-storage python-decouple
+pip install django psycopg2-binary Pillow python-decouple
 pip freeze > requirements.txt
 ```
 
@@ -114,7 +113,7 @@ DEBUG=True
 SECRET_KEY=your-secret-key-here
 ALLOWED_HOSTS=localhost,127.0.0.1
 DATABASE_URL=postgres://user:password@localhost:5432/gooddaze
-CLOUDINARY_URL=cloudinary://api_key:api_secret@cloud_name
+MEDIA_ROOT=/data/media   # path on the persistent volume (production)
 ```
 
 Production additions:

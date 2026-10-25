@@ -7,13 +7,14 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - Current task: MVP feature-complete — all P0 features implemented, P1 nice-to-haves (SEO, sitemap, low-stock admin) added
 - Current phase: Phase 1 MVP — ready for production deployment and client testing
 - Next step: Deploy to hosting, load real product data, run 3–5 end-to-end test orders with client
-- Blocked by: None (all 164 tests pass; `manage.py check --deploy` clean for production with proper env vars)
+- Blocked by: None (all 179 tests pass; `manage.py check --deploy` clean for production with proper env vars)
 
 ## Decisions
 
 - 2026-10-24 Custom Django modular monolith chosen over django-oscar/Saleor — avoids framework overhead for a 2–4 week MVP
 - 2026-10-24 Django templates + vanilla JS frontend — no React/Vue; avoids build pipeline complexity for solo developer
 - 2026-10-24 Cloudinary free tier for product image hosting — host filesystems are ephemeral on free-tier providers
+- 2026-10-25 **Cloudinary removed (owner's decision)** — photos are stored on the server's own disk under `MEDIA_ROOT`, resized to WebP (max 1600px). Production MUST mount a persistent volume and set `MEDIA_ROOT` (e.g. Railway Volume at /data → `MEDIA_ROOT=/data/media`); `check --deploy` warns `gooddaze.W002` otherwise. Back up media with the DB.
 - 2026-10-24 Manual payment verification (COD, GCash, bank transfer) for Phase 1 — PayMongo integration deferred to Phase 2 after merchant account approval
 - 2026-10-24 `select_for_update()` inside `transaction.atomic()` for stock deduction — prevents overselling under concurrent checkouts
 - 2026-10-24 Order references: `GD-<8 random hex>` format — unguessable, human-readable
@@ -39,7 +40,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 
 - **Roles:** staff (`is_staff`, incl. superusers) can NOT shop — `accounts.roles.buyers_only` guards cart/checkout/My Account (redirects to /manage/) and `process_checkout` raises for staff. Buyers can't enter /manage/ (403).
 - **/manage/ (`staffpanel` app)** = in-site product management (dashboard, product list, add/edit product + variants + photos in one form). Orders stay in Django admin. Permission-gated via `staff_required(perms)`.
-- Photo uploads: `ValidatedImageField` checks extension, 5 MB cap and file signature BEFORE the Cloudinary upload (upload happens at model save inside the transaction). Tests mock `cloudinary.uploader.upload`.
+- Photo uploads: `ProcessedImageField` (`staffpanel/forms.py`) → `catalog.images.process_product_image` validates (extension, 5 MB, real image via Pillow, 50 MP cap), applies EXIF rotation, downsizes to 1600px, saves WebP with a random name. Old files are deleted on commit when a photo is replaced/removed (signals at bottom of `catalog/models.py`). Tests use a temp `MEDIA_ROOT`.
 - `cart/tests.py` has its own ROOT_URLCONF: any new namespace linked from base.html (now `staffpanel`) must be added there.
 - `python manage.py create_store_owner` makes a staff (non-superuser) account in the Store Staff group.
 
@@ -104,8 +105,8 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - [x] Security hardening (password validators, production SSL/HSTS/cookie settings)
 - [x] WhiteNoise for production static files
 - [x] dj-database-url for PostgreSQL in production
-- [x] Cloudinary config accepts both CLOUDINARY_URL and individual keys
-- [x] Full test coverage: 164 tests (accounts, cart, catalog, orders, storefront)
+- [x] Product photos on local disk (Cloudinary removed): Pillow validation, WebP resize, EXIF rotation, file cleanup on replace/delete, served at /media/ with long cache headers
+- [x] Full test coverage: 179 tests (accounts, cart, catalog, orders, storefront)
 - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
 - [x] Sign Out in nav; staff sessions end on browser close
 - [x] Product material/fit fields + display; category breadcrumb

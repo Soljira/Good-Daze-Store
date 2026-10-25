@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from django.conf import settings
 from django.core.checks import Tags, Warning, register
 
@@ -20,3 +22,16 @@ def placeholder_store_details(app_configs, **kwargs):
         )
         for name, value in configured.items() if value in placeholders
     ]
+
+
+@register(Tags.security, deploy=True)
+def media_on_persistent_disk(app_configs, **kwargs):
+    """Photos saved inside the app folder are deleted on every redeploy on hosts like Railway."""
+    media_root = Path(settings.MEDIA_ROOT).resolve()
+    if media_root == settings.BASE_DIR or settings.BASE_DIR in media_root.parents:
+        return [Warning(
+            f'MEDIA_ROOT ({media_root}) is inside the app folder, which is wiped when the site is redeployed.',
+            hint='Attach a persistent volume to the service (e.g. mounted at /data) and set MEDIA_ROOT=/data/media.',
+            id='gooddaze.W002',
+        )]
+    return []

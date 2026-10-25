@@ -1,42 +1,28 @@
 from decimal import Decimal
 
-from cloudinary.forms import CloudinaryFileField
 from django import forms
 from django.forms import inlineformset_factory
 
+from catalog.images import MAX_UPLOAD_BYTES, process_product_image
 from catalog.models import Category, Product, ProductImage, ProductVariant
 
-MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_IMAGE_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif')
 
 
-def _looks_like_image(head):
-    """Check the file's real signature; the browser-supplied content type can't be trusted."""
-    return (
-        head.startswith(b'\xff\xd8\xff')                      # JPEG
-        or head.startswith(b'\x89PNG\r\n\x1a\n')              # PNG
-        or head.startswith((b'GIF87a', b'GIF89a'))            # GIF
-        or (head[:4] == b'RIFF' and head[8:12] == b'WEBP')    # WebP
-    )
+class ProcessedImageField(forms.ImageField):
+    """Photo upload: checks type/size, then resizes and converts it to a compact WebP."""
+    default_error_messages = {'invalid_image': 'That file is not a valid image.'}
 
-
-class ValidatedImageField(CloudinaryFileField):
-    """Cloudinary upload field that rejects non-images and oversized files before uploading."""
-
-    def to_python(self, value):
-        value = forms.FileField.to_python(self, value)
-        if not value:
+    def to_python(self, data):
+        if data is None:
             return None
-        name = (getattr(value, 'name', '') or '').lower()
+        name = (getattr(data, 'name', '') or '').lower()
         if not name.endswith(ALLOWED_IMAGE_EXTENSIONS):
             raise forms.ValidationError('Please upload a JPG, PNG, WebP or GIF image.')
-        if value.size > MAX_IMAGE_BYTES:
+        if data.size > MAX_UPLOAD_BYTES:
             raise forms.ValidationError('That photo is too large. Please keep each photo under 5 MB.')
-        head = value.read(16)
-        value.seek(0)
-        if not _looks_like_image(head):
-            raise forms.ValidationError('That file is not a valid image.')
-        return super().to_python(value)
+        upload = super().to_python(data)  # Django + Pillow confirm it really is an image
+        return process_product_image(upload)
 
 
 class ProductForm(forms.ModelForm):
@@ -97,7 +83,7 @@ def generate_sku(variant):
 
 
 class ImageForm(forms.ModelForm):
-    image = ValidatedImageField(autosave=False, label='Photo', options={'type': 'upload', 'resource_type': 'image'})
+    image = ProcessedImageField(label='Photo')
 
     class Meta:
         model = ProductImage

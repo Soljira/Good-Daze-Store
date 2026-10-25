@@ -1,8 +1,9 @@
 from django.conf import settings
-from django.db import models
+from django.db import models, transaction
+from django.db.models.signals import post_delete, pre_save
+from django.dispatch import receiver
 
 from .slugs import unique_slug
-from cloudinary.models import CloudinaryField
 
 
 class Category(models.Model):
@@ -114,7 +115,7 @@ class ProductImage(models.Model):
         on_delete=models.CASCADE,
         related_name="images",
     )
-    image = CloudinaryField("image")
+    image = models.ImageField("image", upload_to="products/%Y/%m/", max_length=255)
     alt_text = models.CharField(max_length=255, blank=True)
     sort_order = models.PositiveIntegerField(default=0)
 
@@ -123,3 +124,24 @@ class ProductImage(models.Model):
 
     def __str__(self):
         return f"{self.product.name} – Image {self.sort_order}"
+
+
+# --- Keep the disk tidy: remove a photo's file when its row is deleted or its picture is replaced.
+# Done after the surrounding transaction commits, so a rolled-back save never loses the old file.
+def _delete_file_on_commit(storage, name):
+    if name:
+        transaction.on_commit(lambda: storage.delete(name))
+
+
+@receiver(post_delete, sender=ProductImage)
+def delete_image_file_with_row(sender, instance, **kwargs):
+    _delete_file_on_commit(instance.image.storage, instance.image.name)
+
+
+@receiver(pre_save, sender=ProductImage)
+def delete_replaced_image_file(sender, instance, **kwargs):
+    if not instance.pk:
+        return
+    old_name = sender.objects.filter(pk=instance.pk).values_list('image', flat=True).first()
+    if old_name and old_name != instance.image.name:
+        _delete_file_on_commit(instance.image.storage, old_name)

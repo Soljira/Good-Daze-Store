@@ -23,7 +23,7 @@ you land on **Manage Store**. To try the shopping experience yourself, sign out 
 ## Products, photos and stock — Manage Store
 - **Manage Store → + Add product.** Fill in name, category, price, description, **Material** and **Fit notes**; add one row
   per size/color under *Sizes, colors & stock* (leave SKU blank and it's generated); upload photos under *Photos*;
-  tick **Show in the shop** to publish. Photos must be JPG/PNG/WebP/GIF under 5 MB.
+  tick **Show in the shop** to publish. Photos must be JPG/PNG/WebP/GIF under 5 MB; they're resized automatically, so phone photos are fine.
 - **Edit a product:** Manage Store → Products → *Edit* (also an **Edit this product** button on each product page while signed in).
   Change details or price, update stock, replace or remove photos (the lowest *Order* number is the main photo), tick *Remove* to delete a size/color.
 - The **Dashboard** shows pending orders, payments to verify, low-stock and sold-out variants.

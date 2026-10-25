@@ -19,8 +19,6 @@ INSTALLED_APPS = [
     'django.contrib.humanize',
     'django.contrib.sitemaps',
     # Third‑party apps
-    'cloudinary',
-    'cloudinary_storage',
     # Local apps
     'catalog',
     'cart',
@@ -118,31 +116,18 @@ STORAGES = {
             else 'django.contrib.staticfiles.storage.StaticFilesStorage'
         ),
     },
+    # Product photos are stored on this server's disk (see MEDIA_ROOT below).
     'default': {
-        'BACKEND': 'cloudinary_storage.storage.MediaCloudinaryStorage',
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
     },
 }
 
-# Media / Cloudinary configuration
-# Accepts either individual keys OR a CLOUDINARY_URL string (cloudinary://key:secret@cloud)
-_cloudinary_url = config('CLOUDINARY_URL', default='')
-if _cloudinary_url:
-    import cloudinary
-    cloudinary.config(cloudinary_url=_cloudinary_url)
-    _cloud_name = cloudinary.config().cloud_name
-    _api_key = cloudinary.config().api_key
-    _api_secret = cloudinary.config().api_secret
-else:
-    _cloud_name = config('CLOUDINARY_CLOUD_NAME', default='')
-    _api_key = config('CLOUDINARY_API_KEY', default='')
-    _api_secret = config('CLOUDINARY_API_SECRET', default='')
-
-CLOUDINARY_STORAGE = {
-    'CLOUD_NAME': _cloud_name,
-    'API_KEY': _api_key,
-    'API_SECRET': _api_secret,
-}
+# Uploaded product photos live on this server's disk, so there's no third-party image service.
+# IMPORTANT in production: the app's own folder is wiped on every redeploy on hosts like Railway.
+# Mount a persistent volume (e.g. at /data) and set MEDIA_ROOT=/data/media, or photos will disappear.
+# `manage.py check --deploy` warns while MEDIA_ROOT is still inside the app folder.
 MEDIA_URL = '/media/'
+MEDIA_ROOT = Path(config('MEDIA_ROOT', default=str(BASE_DIR / 'media')))
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 

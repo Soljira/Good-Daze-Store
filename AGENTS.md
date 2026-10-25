@@ -62,11 +62,11 @@ Stock deduction in `orders/services.py::process_checkout()` uses `select_for_upd
 **Payment screenshots are not proof.**
 The admin must verify GCash/bank transfers against actual transaction history in the provider account before marking `payment_status = 'paid'`. The site stores the screenshot reference only; it never auto-confirms payment.
 
-**Cloudinary, not the host filesystem, for product images.**
-Free hosting platforms (Render, Koyeb, Railway) use ephemeral filesystems — uploaded files disappear on redeploy or restart. All product images go to Cloudinary. Never use `MEDIA_ROOT` on the host filesystem for production.
+**Product images are stored on our own server — which needs a persistent volume in production.**
+There is no third-party image service (Cloudinary was removed by the owner's decision). Uploads are resized to WebP and written under `MEDIA_ROOT`. Hosts like Railway wipe the app folder on every redeploy, so in production attach a persistent volume (e.g. mounted at `/data`) and set `MEDIA_ROOT=/data/media`. `manage.py check --deploy` raises `gooddaze.W002` while `MEDIA_ROOT` is still inside the app folder. Back up the media folder together with the database (`scripts/backup_db.sh` does both).
 
 **`DEBUG = False` in production — enforce before every deploy.**
-Run `python manage.py check --deploy` and resolve all warnings. `SECRET_KEY`, `DATABASE_URL`, and `CLOUDINARY_URL` must come from environment variables via `python-decouple`, never hardcoded.
+Run `python manage.py check --deploy` and resolve all warnings. `SECRET_KEY`, `DATABASE_URL`, and `MEDIA_ROOT` must come from environment variables via `python-decouple`, never hardcoded.
 
 **Free-tier PostgreSQL has no guaranteed persistence.**
 The Render free-tier database expires after 30 days. Railway's free plan has a $1/month resource credit ceiling. Take and verify off-host database backups before taking real orders. Never represent a free-tier deployment as production-grade without confirming current provider limits.
@@ -82,7 +82,7 @@ A "disabled Add to Cart button" is not a stock-control mechanism. Re-validate st
 
 ## Protected areas
 
-Keep `SECRET_KEY`, `DATABASE_URL`, `CLOUDINARY_URL`, and any future API keys out of Git. Use `.env` (via `python-decouple`) and add `.env` to `.gitignore`.
+Keep `SECRET_KEY`, `DATABASE_URL`, and any future API keys out of Git. Use `.env` (via `python-decouple`) and add `.env` to `.gitignore`.
 
 Within authorized scope, continue through local implementation, affected tests, and fixes without repeated approval. Changes to Django Admin permissions, database migrations, or production environment variables are distinct from applying them to a live system. Before a production deploy, database migration on live data, or any destructive data operation, confirm the action and target are covered by the user's authorization.
 

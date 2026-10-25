@@ -18,7 +18,7 @@ Do not mark work complete until the relevant checks pass.
 - [ ] New migrations were generated and reviewed (`python manage.py makemigrations` then inspect the file).
 - [ ] New migrations are backward-safe (no dropping columns with live data without a plan).
 - [ ] `DEBUG` is not hardcoded — uses `python-decouple` from `.env`.
-- [ ] No secrets hardcoded in settings — `SECRET_KEY`, `DATABASE_URL`, `CLOUDINARY_URL` come from environment.
+- [ ] No secrets hardcoded in settings — `SECRET_KEY`, `DATABASE_URL`, `MEDIA_ROOT` come from environment.
 - [ ] `.env` is in `.gitignore` — not committed.
 
 ## Checkout & Inventory Checks
@@ -46,7 +46,7 @@ Do not mark work complete until the relevant checks pass.
 - [ ] Admin login is accessible only to authorized staff — no public superuser creation.
 - [ ] Staff permissions are restricted to minimum needed (not full superuser access for the client).
 - [ ] Login, checkout, and order lookup endpoints have reasonable abuse protection considered (rate limiting or similar).
-- [ ] User-uploaded images validated for type and size; stored on Cloudinary, not local filesystem.
+- [ ] User-uploaded images validated for type, size and real image content; resized to WebP; stored under `MEDIA_ROOT` on a persistent volume in production.
 
 ## Admin Usability Checks (before client handover)
 
@@ -61,7 +61,7 @@ Do not mark work complete until the relevant checks pass.
 
 - [ ] `python manage.py check --deploy` — all warnings resolved.
 - [ ] HTTPS is active and HTTP redirects to HTTPS.
-- [ ] Product images persist after a simulated redeployment (Cloudinary URLs remain valid).
+- [ ] Product images persist after a simulated redeployment (volume mounted, `MEDIA_ROOT` points at it, `check --deploy` shows no `gooddaze.W002`).
 - [ ] Off-host database backup taken and restore tested.
 - [ ] 3–5 test orders placed end-to-end: add to cart → checkout → payment instruction → admin verification → status update.
 - [ ] Mobile checkout tested on a real device on a 4G or throttled connection.

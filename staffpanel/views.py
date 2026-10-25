@@ -1,4 +1,3 @@
-from cloudinary.exceptions import Error as CloudinaryError
 from django.conf import settings
 from django.contrib import messages
 from django.db import IntegrityError, transaction
@@ -76,12 +75,13 @@ def _product_form(request, product):
                         variant.save()
                     for variant in variants.deleted_objects:
                         variant.delete()
-                    images.save()  # uploads new photos to Cloudinary
+                    images.save()  # writes new photos to the server's disk
             except IntegrityError:
                 form.add_error(None, 'Two variants share the same SKU or the same size and color. '
                                      'Each size/color combination can only be listed once.')
-            except (CloudinaryError, ValueError) as exc:
-                form.add_error(None, f'Photo upload failed ({exc}). Nothing was saved; please try again.')
+            except OSError as exc:
+                form.add_error(None, f'The photo could not be saved on the server ({exc.strerror or exc}). '
+                                     'Nothing was saved; please try again or contact your developer.')
             else:
                 _post_save_notices(request, saved, created=creating)
                 return redirect('staffpanel:product_edit', pk=saved.pk)
