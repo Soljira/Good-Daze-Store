@@ -13,21 +13,33 @@
   </div>
 </section>
 
+<!-- Shop by Category Section -->
+{% if categories %}
+<section class="category-section">
+  <div class="section-header">
+    <h2 class="section-title">Shop by Category</h2>
+  </div>
+  <div class="category-grid">
+    {% for cat in categories %}
+      <a href="{% url 'catalog:product_by_category' cat.slug %}" class="category-card">
+        {% if cat.image %}
+          <img class="category-card__image" src="{{ cat.image.url }}" alt="{{ cat.name }}" loading="lazy" />
+        {% else %}
+          <div class="category-card__image category-card__image--empty"></div>
+        {% endif %}
+        <span class="category-card__label">{{ cat.name }}</span>
+      </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
 <!-- Featured Products Section -->
 <section class="featured-section">
   <div class="section-header">
     <h2 class="section-title">Latest Drops</h2>
     <a href="{% url 'catalog:product_list' %}" class="section-link">View All &rarr;</a>
   </div>
-
-  {% if categories %}
-  <div class="category-chips">
-    <a href="{% url 'catalog:product_list' %}" class="chip chip--active">All</a>
-    {% for cat in categories %}
-      <a href="{% url 'catalog:product_by_category' cat.slug %}" class="chip">{{ cat.name }}</a>
-    {% endfor %}
-  </div>
-  {% endif %}
 
   <div class="product-grid">
     {% for product in featured_products %}

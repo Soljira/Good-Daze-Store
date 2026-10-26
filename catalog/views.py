@@ -81,4 +81,5 @@ def product_detail(request, slug):
         'images': images,
         'sizes_list': sizes_list,
         'variants_json': variants_json,
+        'variant_label': product.variant_label or 'Size',
     })

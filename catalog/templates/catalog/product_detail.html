@@ -54,10 +54,10 @@
         ₱<span id="priceValue">{{ product.base_price }}</span>
       </p>
 
-      <!-- Size Selector -->
+      <!-- Option Selector -->
       <div class="variant-selector" id="sizeSelector">
-        <p class="variant-selector__label">Size: <strong id="selectedSizeLabel">—</strong></p>
-        <div class="variant-selector__options" role="group" aria-label="Select size">
+        <p class="variant-selector__label">{{ variant_label }}: <strong id="selectedSizeLabel">—</strong></p>
+        <div class="variant-selector__options" role="group" aria-label="Select {{ variant_label|lower }}">
           {% for size, size_variants in sizes_list %}
             {% with any_in_stock=False %}
               {% for v in size_variants %}{% if v.stock_quantity > 0 %}{% with any_in_stock=True %}{% endwith %}{% endif %}{% endfor %}
@@ -110,7 +110,7 @@
         </div>
       </form>
 
-      <p id="noVariantMsg" class="variant-selector__hint">Select a size to continue.</p>
+      <p id="noVariantMsg" class="variant-selector__hint">Select a {{ variant_label|lower }} to continue.</p>
 
       <!-- Material & Fit -->
       {% if product.material or product.fit_notes %}
@@ -137,6 +137,7 @@
 <script>
 // Variant data from server
 const VARIANTS = {{ variants_json|safe }};
+const OPTION_LABEL = '{{ variant_label|escapejs }}';
 
 let selectedSize = null;
 let selectedColor = null;
@@ -212,7 +213,8 @@ function updateCartForm(variant) {
     form.style.display = 'none';
     stockBadge.style.display = 'none';
     noMsg.style.display = '';
-    noMsg.textContent = selectedSize ? 'Select a color to continue.' : 'Select a size to continue.';
+    noMsg.textContent = selectedSize ? 'Select a color to continue.'
+                                     : 'Select a ' + OPTION_LABEL.toLowerCase() + ' to continue.';
     return;
   }
 

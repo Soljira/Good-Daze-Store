@@ -9,6 +9,13 @@ from .slugs import unique_slug
 class Category(models.Model):
     name = models.CharField(max_length=255)
     slug = models.SlugField(max_length=255, unique=True)
+    image = models.ImageField(
+        "image",
+        upload_to="categories/%Y/%m/",
+        max_length=255,
+        blank=True,
+        help_text="Shown on the home page in the Shop by Category tiles.",
+    )
     is_active = models.BooleanField(default=True)
 
     class Meta:
@@ -42,6 +49,11 @@ class Product(models.Model):
         max_length=255, blank=True, default='',
         verbose_name='Fit notes',
         help_text='e.g. "Boxy fit, model is 5\'9" wearing M". Shown on the product page.',
+    )
+    variant_label = models.CharField(
+        max_length=50, blank=True, default='Size',
+        verbose_name='Option label',
+        help_text='What the variant buttons are called on the product page, e.g. "Size" or "Scent".',
     )
     is_published = models.BooleanField(default=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -140,6 +152,20 @@ def delete_image_file_with_row(sender, instance, **kwargs):
 
 @receiver(pre_save, sender=ProductImage)
 def delete_replaced_image_file(sender, instance, **kwargs):
+    if not instance.pk:
+        return
+    old_name = sender.objects.filter(pk=instance.pk).values_list('image', flat=True).first()
+    if old_name and old_name != instance.image.name:
+        _delete_file_on_commit(instance.image.storage, old_name)
+
+
+@receiver(post_delete, sender=Category)
+def delete_category_image_with_row(sender, instance, **kwargs):
+    _delete_file_on_commit(instance.image.storage, instance.image.name)
+
+
+@receiver(pre_save, sender=Category)
+def delete_replaced_category_image(sender, instance, **kwargs):
     if not instance.pk:
         return
     old_name = sender.objects.filter(pk=instance.pk).values_list('image', flat=True).first()

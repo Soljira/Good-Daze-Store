@@ -19,6 +19,7 @@
         {% include 'staffpanel/_field.html' with field=form.material %}
         {% include 'staffpanel/_field.html' with field=form.fit_notes %}
       </div>
+      {% include 'staffpanel/_field.html' with field=form.variant_label %}
       <div class="form-group panel-check">
         <label><input type="checkbox" name="{{ form.is_published.html_name }}" {% if form.is_published.value %}checked{% endif %} /> {{ form.is_published.label }}</label>
         <small class="panel-help">Untick to keep it hidden (e.g. an upcoming drop).</small>

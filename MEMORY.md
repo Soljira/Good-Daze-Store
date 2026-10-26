@@ -25,6 +25,8 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - 2026-10-25 WhiteNoise for production static file serving — no reverse proxy needed for free-tier hosting
 - 2026-10-25 dj-database-url for DATABASE_URL parsing — SQLite for dev, PostgreSQL via env var for production
 - 2026-10-24 AI coding tool: Antigravity (Gemini-based agent IDE)
+- 2026-10-26 `Product.variant_label` (default `Size`) renames the option buttons on the product page — the Perfume category sets it to `Scent`. Blank falls back to `Size`.
+- 2026-10-26 `Category.image` (migration `catalog 0007`) powers a "Shop by Category" tile grid on the home page. Uploaded/edited in `/manage/categories/` via `CategoryForm`; the home chips were replaced by this grid (product_list keeps its chips). Placeholder tiles were generated and attached; the owner replaces them with real photos in the staff panel.
 
 ## AI / Tooling Decisions
 
@@ -40,7 +42,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 
 - **Roles:** staff (`is_staff`, incl. superusers) can NOT shop — `accounts.roles.buyers_only` guards cart/checkout/My Account (redirects to /manage/) and `process_checkout` raises for staff. Buyers can't enter /manage/ (403).
 - **/manage/ (`staffpanel` app)** = in-site product management (dashboard, product list, add/edit product + variants + photos in one form). Orders stay in Django admin. Permission-gated via `staff_required(perms)`.
-- Photo uploads: `ProcessedImageField` (`staffpanel/forms.py`) → `catalog.images.process_product_image` validates (extension, 5 MB, real image via Pillow, 50 MP cap), applies EXIF rotation, downsizes to 1600px, saves WebP with a random name. Old files are deleted on commit when a photo is replaced/removed (signals at bottom of `catalog/models.py`). Tests use a temp `MEDIA_ROOT`.
+- Photo uploads: `ProcessedImageField` (`staffpanel/forms.py`) → `catalog.images.process_product_image` validates (extension, 5 MB, real image via Pillow, 50 MP cap), applies EXIF rotation, downsizes to 1600px, saves WebP with a random name. Old files are deleted on commit when a photo is replaced/removed (signals at bottom of `catalog/models.py`, now also covers `Category.image`). Tests use a temp `MEDIA_ROOT`. Category photo files live under `media/categories/%Y/%m/`.
 - `cart/tests.py` has its own ROOT_URLCONF: any new namespace linked from base.html (now `staffpanel`) must be added there.
 - `python manage.py create_store_owner` makes a staff (non-superuser) account in the Store Staff group.
 
@@ -110,6 +112,7 @@ Update this after major decisions, completed phases, or bugs that future agents 
 - [x] `manage.py check --deploy` clean (all warnings resolved in production config)
 - [x] Sign Out in nav; staff sessions end on browser close
 - [x] Product material/fit fields + display; category breadcrumb
+- [x] Renameable variant label (`variant_label`) + Perfume category (3 scent options: BACCARAT ROUGE 540, GOOD GIRL, THE MOST WANTED)
 - [x] Idempotent checkout; order confirmation email; configurable low-stock threshold
 - [x] Explicit Mark as Paid / Mark as Shipped buttons on the order page (bulk mark-paid removed)
 - [x] Least-privilege "Store Staff" group; placeholder deploy check; admin guide (docs/ADMIN-GUIDE.md); backup script

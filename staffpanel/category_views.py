@@ -16,7 +16,7 @@ def category_list(request):
 
 
 def _category_form(request, category):
-    form = CategoryForm(request.POST or None, instance=category)
+    form = CategoryForm(request.POST or None, request.FILES or None, instance=category)
     if request.method == 'POST' and form.is_valid():
         saved = form.save()
         messages.success(request, f'Category "{saved.name}" saved.')

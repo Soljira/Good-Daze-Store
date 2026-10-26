@@ -28,12 +28,14 @@ class ProcessedImageField(forms.ImageField):
 class ProductForm(forms.ModelForm):
     class Meta:
         model = Product
-        fields = ('name', 'category', 'description', 'material', 'fit_notes', 'base_price', 'is_published')
+        fields = ('name', 'category', 'description', 'material', 'fit_notes', 'variant_label',
+                  'base_price', 'is_published')
         labels = {'base_price': 'Price (₱)', 'is_published': 'Show in the shop (published)'}
         widgets = {'description': forms.Textarea(attrs={'rows': 5})}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields['variant_label'].empty_value = 'Size'  # blank means "Size"
         categories = Category.objects.filter(is_active=True)
         if self.instance.pk and self.instance.category_id:
             categories = Category.objects.filter(is_active=True) | Category.objects.filter(pk=self.instance.category_id)
@@ -126,9 +128,11 @@ class OrderDetailsForm(forms.ModelForm):
 
 
 class CategoryForm(forms.ModelForm):
+    image = ProcessedImageField(label='Category photo', required=False)
+
     class Meta:
         model = Category
-        fields = ('name', 'is_active')
+        fields = ('name', 'image', 'is_active')
         labels = {'is_active': 'Show this category in the shop'}
 
 

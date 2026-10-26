@@ -35,7 +35,7 @@ class ProductAdmin(admin.ModelAdmin):
     inlines = [ProductVariantInline, ProductImageInline]
     fieldsets = (
         (None, {
-            "fields": ("name", "slug", "category", "description", "material", "fit_notes"),
+            "fields": ("name", "slug", "category", "description", "material", "fit_notes", "variant_label"),
         }),
         ("Pricing & Status", {
             "fields": ("base_price", "is_published"),
